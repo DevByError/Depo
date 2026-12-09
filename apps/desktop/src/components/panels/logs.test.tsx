@@ -4,6 +4,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useEngine } from "@/store/engine";
 import { useUi } from "@/store/ui";
+import { pinLocale } from "@/testing/pin-locale";
+
+// The times below ("10:00:00") must not depend on the PC's Windows region.
+pinLocale();
 
 // jsdom has no layout, so the virtual list would render nothing: render every row instead.
 vi.mock("@tanstack/react-virtual", () => ({

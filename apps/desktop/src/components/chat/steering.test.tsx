@@ -5,6 +5,10 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEngine } from "@/store/engine";
 import { useUi } from "@/store/ui";
+import { pinLocale } from "@/testing/pin-locale";
+
+// "4,000" below must not depend on the PC's Windows region.
+pinLocale();
 
 const calls: { method: string; params: unknown }[] = [];
 const responses: Record<string, (p: unknown) => unknown> = {};
