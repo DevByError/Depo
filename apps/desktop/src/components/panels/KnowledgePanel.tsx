@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { call } from "@/lib/engine";
 import { useEngine } from "@/store/engine";
+import { BulkInstall } from "./BulkInstall";
 
 const ECOSYSTEMS = ["npm", "PyPI", "crates.io", "Go", "Maven", "NuGet", "RubyGems", "Packagist", "Pub"];
 
@@ -24,7 +25,8 @@ export function KnowledgePanel() {
   };
 
   const install = useMutation({
-    mutationFn: (id: string) => call("knowledge.install", { id }),
+    // A pack is a whole repository download: allow a slow connection plenty of time.
+    mutationFn: (id: string) => call("knowledge.install", { id }, { timeoutMs: 30 * 60_000 }),
     onSuccess: refresh,
   });
   const toggle = useMutation({
@@ -155,12 +157,31 @@ export function KnowledgePanel() {
         </section>
 
         <section aria-labelledby="cat">
-          <h2 id="cat" className="mb-1 text-sm font-semibold text-fg">
-            Available packs
-          </h2>
+          <div className="mb-1 flex items-center gap-2">
+            <h2 id="cat" className="text-sm font-semibold text-fg">
+              Available packs
+            </h2>
+            <span className="flex-1" />
+            <BulkInstall
+              label="Install all"
+              title="Install knowledge packs"
+              description="Each pack is downloaded from its GitHub repository and indexed on this PC. Large downloads start unticked. Packs that are already installed are not listed."
+              items={(catalog.data?.entries ?? [])
+                .filter((c) => !c.installed)
+                .map((c) => ({
+                  id: c.id,
+                  name: c.name,
+                  sizeMb: c.approxSizeMb,
+                  defaultOn: !c.large,
+                  detail: `about ${c.approxSizeMb} MB${c.large ? " · large download" : ""}${c.licence ? ` · licence: ${c.licence}` : ""}`,
+                }))}
+              install={(id) => call("knowledge.install", { id }, { timeoutMs: 30 * 60_000 })}
+              onDone={refresh}
+            />
+          </div>
           <p className="mb-2 text-xs text-muted">
-            These come from public GitHub repositories. The addresses were not checked from the build machine;
-            if one has moved, the install says so and you can import the folder yourself below.
+            These come from public GitHub repositories. Every address was checked on 9 Dec 2026; if one has
+            moved since, the install says so and you can import the folder yourself below.
           </p>
           <ul className="grid gap-2 sm:grid-cols-2">
             {(catalog.data?.entries ?? []).map((c) => (
@@ -168,7 +189,10 @@ export function KnowledgePanel() {
                 <div className="text-[13px] font-medium text-fg">{c.name}</div>
                 <div className="text-xs text-muted">{c.description}</div>
                 <div className="mt-auto flex items-center gap-2 pt-1 text-[11px] text-subtle">
-                  <span>about {c.approxSizeMb} MB</span>
+                  <span>
+                    about {c.approxSizeMb} MB{c.large ? " · large download" : ""}
+                    {c.licence ? ` · ${c.licence}` : ""}
+                  </span>
                   <Button
                     size="sm"
                     className="ml-auto"
