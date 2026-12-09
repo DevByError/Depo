@@ -257,12 +257,20 @@ export interface ScanRun {
 }
 
 const COMMANDS: Partial<Record<ScannerId, (root: string, out: string) => string>> = {
-  semgrep: (_r, out) => `semgrep scan --config auto --json --quiet --metrics off --output "${out}" .`,
+  // "--config auto" needs metrics on; p/default is Semgrep's general rule set and works with metrics off.
+  semgrep: (_r, out) => `semgrep scan --config p/default --json --quiet --metrics off --output "${out}" .`,
   gitleaks: (_r, out) => `gitleaks detect --no-git --source . --report-format json --report-path "${out}"`,
   bandit: (_r, out) => `bandit -r . -f json -o "${out}" -q`,
-  "osv-scanner": (_r, out) => `osv-scanner --format json --output "${out}" -r .`,
+  "osv-scanner": (_r, out) => `osv-scanner scan source --format json --output-file "${out}" -r .`,
   trivy: (_r, out) => `trivy fs --format json --output "${out}" --quiet .`,
 };
+
+/** Exit codes that mean "nothing to check" rather than a failure, with the note to show. */
+export function cleanExit(id: ScannerId, exitCode: number | null): string | null {
+  // OSV-Scanner exits 128 when the folder has no package files (package.json, requirements.txt...).
+  if (id === "osv-scanner" && exitCode === 128) return "No package files to check (0 finding(s)).";
+  return null;
+}
 
 /** Run one installed scanner on the folder and parse its report. A non-zero exit often just means "found issues". */
 export async function runScanner(
@@ -284,6 +292,11 @@ export async function runScanner(
     maxOutputBytes: 20_000,
   });
   if (r.timedOut) return { tool: id, ran: true, findings: [], note: "Timed out after 5 minutes." };
+  const quiet = cleanExit(id, r.exitCode);
+  if (quiet) {
+    fs.rmSync(out, { force: true });
+    return { tool: id, ran: true, findings: [], note: quiet };
+  }
   let json: unknown;
   try {
     json = JSON.parse(fs.readFileSync(out, "utf8"));
@@ -361,3 +374,5 @@ export function isLocalTarget(url: string): boolean {
     return false;
   }
 }
+
+export { COMMANDS as SCANNER_COMMANDS };
