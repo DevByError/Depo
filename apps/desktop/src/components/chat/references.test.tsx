@@ -116,17 +116,17 @@ describe("composer with design references", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Remove shot.png" })).toBeNull());
   });
 
-  it("a dropped picture is added; other files are refused with a reason", async () => {
+  it("a dropped picture is added; an unsupported file is refused with a reason", async () => {
     wrap(<Composer task={undefined} />);
     const frame = screen.getByLabelText("Message the coding agent").parentElement as HTMLElement;
     fireEvent.drop(frame, {
       dataTransfer: {
-        files: [new File(["x"], "a.pdf", { type: "application/pdf" })],
+        files: [new File(["x"], "setup.exe", { type: "application/octet-stream" })],
         types: ["Files"],
         getData: () => "",
       },
     });
-    expect(await screen.findByText(/Only PNG, JPEG, WebP or GIF/)).toBeTruthy();
+    expect(await screen.findByText(/setup.exe.*not supported yet/)).toBeTruthy();
     fireEvent.drop(frame, {
       dataTransfer: { files: [picture("mock.png")], types: ["Files"], getData: () => "" },
     });
@@ -135,7 +135,7 @@ describe("composer with design references", () => {
 
   it("a website link from the attach menu, and a typed link offered as a reference", async () => {
     wrap(<Composer task={task("review")} />);
-    const trigger = screen.getByRole("button", { name: "Add a design reference" });
+    const trigger = screen.getByRole("button", { name: "Attach" });
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
     fireEvent.click(await screen.findByRole("menuitem", { name: /Website link/ }));
     const field = await screen.findByLabelText("Website link");
@@ -171,7 +171,7 @@ describe("composer with design references", () => {
   it("while the agent works, notes cannot carry references", async () => {
     responses["tasks.steer"] = () => ({ delivery: "queued", taskId: "tsk_1", noteId: "msg_1" });
     wrap(<Composer task={task("running")} />);
-    expect(screen.queryByRole("button", { name: "Add a design reference" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Attach" })).toBeNull();
     fireEvent.paste(screen.getByLabelText("Message the coding agent"), {
       clipboardData: { files: [picture()], types: ["Files"], getData: () => "" },
     });

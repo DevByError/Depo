@@ -4,6 +4,7 @@ import path from "node:path";
 import type { ChatMessage } from "@depo/model-gateway";
 import type { DepoEvent } from "@depo/shared";
 import { startFakeOllama } from "../../../scripts/fake-ollama-lib";
+import { readAttachments } from "../src/agent/attachments";
 import { clipArgs, compressHistory } from "../src/agent/tasks";
 import { parseTextToolCalls, stripToolMarkup } from "../src/agent/textcalls";
 import { createEngine, type Engine } from "../src/engine";
@@ -167,6 +168,33 @@ describe("coding agent", () => {
     const msgs = e.tasks.get(t1.id).messages;
     expect(msgs.filter((m) => m.role === "user").map((m) => m.text)).toEqual(["say hello", "and again"]);
     expect(e.tasks.list(project.id)).toHaveLength(1);
+  });
+
+  test("attached files reach the model as marked data; the chat shows only the file chips", async () => {
+    const t = tempDir("depo agent");
+    cleanup = t.cleanup;
+    const fake = startFakeOllama();
+    stopFake = fake.stop;
+    const e = createEngine({ dataRoot: path.join(t.dir, "data"), token: TEST_TOKEN, heartbeatMs: 60_000 });
+    engine = e;
+    await e.start();
+    e.models.setProviders([{ id: "ollama", kind: "ollama", baseUrl: fake.url, enabled: true }]);
+    e.models.assign("coder", { providerId: "ollama", model: "qwen2.5-coder:1.5b" });
+    const proj = path.join(t.dir, "fastapi demo");
+    fs.cpSync(FIXTURE, proj, { recursive: true });
+    const project = await e.projects.open(proj);
+    const files = await readAttachments([
+      { name: "notes.md", data: Buffer.from("The API must answer in under 200 ms.").toString("base64") },
+    ]);
+    const task = e.tasks.send(project.id, "say hello", undefined, undefined, [], files);
+    await e.tasks.settled(task.id);
+    const user = e.tasks.get(task.id).messages.find((m) => m.role === "user");
+    expect(user?.text).toBe("say hello");
+    expect(user?.attachments).toEqual([
+      { name: "notes.md", kind: "text", bytes: 36, chars: 36, truncated: false },
+    ]);
+    const chats = fake.requests.filter((r) => r.path === "/api/chat").map((r) => JSON.stringify(r.body));
+    expect(chats.some((b) => b.includes("under 200 ms") && b.includes("attached-file"))).toBe(true);
   });
 
   test("cancel stops a running task", async () => {

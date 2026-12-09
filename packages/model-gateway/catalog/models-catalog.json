@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-10-31",
+  "updated": "2026-12-09",
   "models": [
     {
       "id": "qwen3-coder-480b",
@@ -104,6 +104,25 @@
         }
       ],
       "license": "Apache-2.0"
+    },
+    {
+      "id": "ornith-1.5-9b",
+      "name": "Ornith-1.5 9B",
+      "family": "ornith-1.5",
+      "paramsB": 9,
+      "contextMax": 262144,
+      "kvBytesPerToken": 147456,
+      "capabilities": ["tools", "thinking", "vision"],
+      "scores": {
+        "coder": 76
+      },
+      "quantizations": [
+        {
+          "quant": "q4_K_M",
+          "tag": "ornith-1.5:9b",
+          "sizeGB": 6.6
+        }
+      ]
     },
     {
       "id": "qwen2.5-coder-14b",

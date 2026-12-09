@@ -5,6 +5,7 @@ import {
   type ApiResult,
   DEPO_VERSION,
 } from "@depo/shared";
+import { readAttachments } from "../agent/attachments";
 import type { TaskManager } from "../agent/tasks";
 import type { AgentLab } from "../agents/lab";
 import { MANIFESTS } from "../agents/manifests";
@@ -35,6 +36,7 @@ import type { ReadinessService } from "../readiness/service";
 import type { ReferenceService } from "../references/service";
 import type { ModelScheduler } from "../scheduler/scheduler";
 import type { SearchService } from "../search/service";
+import { whichSync } from "../security/scanners";
 import type { SecurityService } from "../security/service";
 import type { SettingsRepo } from "../settings";
 import { buildShowcase } from "../showcase";
@@ -329,8 +331,9 @@ export const handlers: Handlers = {
   "tasks.list": (p, ctx) => ({ tasks: ctx.tasks.list(p.projectId) }),
   "tasks.active": (_p, ctx) => ({ tasks: ctx.tasks.active() }),
   "tasks.get": (p, ctx) => ctx.tasks.get(p.id),
-  "tasks.send": (p, ctx) => {
-    const t = ctx.tasks.send(p.projectId, p.text, p.taskId, p.mode, p.references ?? []);
+  "tasks.send": async (p, ctx) => {
+    const files = p.attachments?.length ? await readAttachments(p.attachments) : [];
+    const t = ctx.tasks.send(p.projectId, p.text, p.taskId, p.mode, p.references ?? [], files);
     if (p.allowAll) ctx.approvals.allowTask(t.id);
     return t;
   },
@@ -457,6 +460,9 @@ export const handlers: Handlers = {
       ...(p.env ? { env: p.env } : {}),
       ...(p.url ? { url: p.url } : {}),
     }),
+  "mcp.catalog": (_p, ctx) => ({ entries: ctx.mcp.catalog((exe) => whichSync(exe)) }),
+  "mcp.addRecommended": (p, ctx) => ctx.mcp.addFromCatalog(p.id, p.values ?? {}),
+  "mcp.registrySearch": async (p, ctx) => ({ hits: await ctx.mcp.registrySearch(p.query) }),
   "mcp.test": (p, ctx) => ctx.mcp.test(p.id),
   "mcp.setEnabled": (p, ctx) => ctx.mcp.setEnabled(p.id, p.enabled, p.force === true),
   "mcp.setAutoApprove": (p, ctx) => ctx.mcp.setAutoApprove(p.id, p.autoApprove),

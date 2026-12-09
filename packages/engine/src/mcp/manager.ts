@@ -10,6 +10,7 @@ import { type VetFinding, type VetReport, vetText } from "../skills/vet";
 import type { AgentTool } from "../tools/index";
 import { ToolError } from "../tools/paths";
 import { classifyCommand } from "../tools/shell/policy";
+import { catalogCommand, MCP_CATALOG, type McpCatalogEntry } from "./catalog";
 import { McpClient, type McpToolInfo, type McpTransportConfig } from "./client";
 
 export interface McpServerDto {
@@ -39,6 +40,61 @@ export interface McpInput {
 }
 
 const NAME = /^[a-z0-9][a-z0-9_-]{0,30}$/;
+const REGISTRY = "https://registry.modelcontextprotocol.io";
+
+interface RegistryServer {
+  name?: string;
+  description?: string;
+  version?: string;
+  repository?: { url?: string };
+  packages?: {
+    registryType?: string;
+    registry_type?: string;
+    identifier?: string;
+    name?: string;
+    version?: string;
+    transport?: { type?: string };
+  }[];
+  remotes?: { type?: string; url?: string }[];
+}
+
+export interface RegistryHit {
+  name: string;
+  description: string;
+  version: string;
+  repo: string | null;
+  /** How Depo would start it, or null when it only runs online. */
+  command: string | null;
+  args: string[];
+  /** Why it cannot be added from here, when it cannot. */
+  note: string | null;
+}
+
+/** One registry entry as Depo can use it: npm → npx, PyPI → uvx, container → docker run. */
+export function registryHit(s: RegistryServer): RegistryHit {
+  const base = {
+    name: s.name ?? "",
+    description: (s.description ?? "").slice(0, 300),
+    version: s.version ?? "",
+    repo: s.repository?.url ?? null,
+  };
+  for (const p of s.packages ?? []) {
+    const type = (p.registryType ?? p.registry_type ?? "").toLowerCase();
+    const id = p.identifier ?? p.name;
+    if (!id || (p.transport?.type && p.transport.type !== "stdio")) continue;
+    if (type === "npm") return { ...base, command: "npx", args: ["-y", id], note: null };
+    if (type === "pypi") return { ...base, command: "uvx", args: [id], note: null };
+    if (type === "oci") return { ...base, command: "docker", args: ["run", "-i", "--rm", id], note: null };
+  }
+  return {
+    ...base,
+    command: null,
+    args: [],
+    note: s.remotes?.length
+      ? "Runs online only: Depo connects only to servers on this PC."
+      : "No package Depo knows how to start.",
+  };
+}
 const MAX_OUTPUT = 24_000;
 
 interface Live {
@@ -135,6 +191,45 @@ export class McpManager {
       })
       .run();
     return this.get(id);
+  }
+
+  /** The recommended servers, with whether each is added and whether its runtime is on PATH. */
+  catalog(
+    find: (exe: string) => string | null,
+  ): (McpCatalogEntry & { installed: boolean; ready: boolean })[] {
+    const names = new Set(this.list().map((s) => s.name));
+    return MCP_CATALOG.map((e) => ({ ...e, installed: names.has(e.name), ready: !!find(e.runtime) }));
+  }
+
+  /** Add a recommended server (disabled, untested) with the owner's values filled in. */
+  addFromCatalog(id: string, values: Record<string, string>): McpServerDto {
+    const e = MCP_CATALOG.find((x) => x.id === id);
+    if (!e) throw new Error(`Unknown recommended server: ${id}`);
+    const { command, args, env } = catalogCommand(e, values);
+    return this.add({ name: e.name, transport: "stdio", command, args, env });
+  }
+
+  /**
+   * Search the official MCP Registry. Only servers that run on this PC (an npm, PyPI or container
+   * package) can be added; hosted ones are listed with the reason.
+   */
+  async registrySearch(query: string, fetchImpl: typeof fetch = fetch): Promise<RegistryHit[]> {
+    const url = `${REGISTRY}/v0/servers?search=${encodeURIComponent(query.trim())}&limit=30`;
+    const res = await fetchImpl(url, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) throw new Error(`The MCP Registry answered ${res.status}.`);
+    const body = (await res.json()) as { servers?: { server?: RegistryServer }[] };
+    const seen = new Set<string>();
+    const hits: RegistryHit[] = [];
+    for (const item of body.servers ?? []) {
+      const s = item.server;
+      if (!s?.name || seen.has(s.name)) continue;
+      seen.add(s.name);
+      hits.push(registryHit(s));
+    }
+    return hits;
   }
 
   async remove(id: string): Promise<{ ok: true }> {

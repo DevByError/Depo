@@ -9,6 +9,7 @@ import type { EventBus } from "../events/bus";
 import { type AgentTool, tool } from "../tools/index";
 import { downloadGithubZip, type GithubEndpoints, parseGithubUrl } from "../util/github";
 import { extractZip } from "../util/unzip";
+import { PACK_CATALOG } from "./catalog";
 
 export interface PackDto {
   id: string;
@@ -43,143 +44,27 @@ export interface CatalogEntry {
   /** Tags and paths in this catalog were not checked against GitHub from the build machine. */
   verified: boolean;
   approxSizeMb: number;
+  /** The documents' licence as the repository states it. */
+  licence?: string;
+  /** Left out of "Install all" unless ticked. */
+  large?: boolean;
 }
 
-/** Packs the user can install with one click (a GitHub download, started by the user). */
-export const PACK_CATALOG: CatalogEntry[] = [
-  {
-    id: "owasp-cheatsheets",
-    name: "OWASP Cheat Sheet Series",
-    kind: "security",
-    description: "Short, practical security guidance per topic.",
-    url: "https://github.com/OWASP/CheatSheetSeries/tree/master/cheatsheets",
-    extensions: [".md"],
-    verified: false,
-    approxSizeMb: 3,
-  },
-  {
-    id: "owasp-top10",
-    name: "OWASP Top 10 (2021)",
-    kind: "security",
-    description: "The ten most critical web application risks.",
-    url: "https://github.com/OWASP/Top10/tree/master/2021/docs/en",
-    extensions: [".md"],
-    verified: false,
-    approxSizeMb: 1,
-  },
-  {
-    id: "owasp-asvs",
-    name: "OWASP ASVS 4.0",
-    kind: "security",
-    description: "Application Security Verification Standard requirements.",
-    url: "https://github.com/OWASP/ASVS/tree/master/4.0/en",
-    extensions: [".md"],
-    verified: false,
-    approxSizeMb: 1,
-  },
-  {
-    id: "owasp-api-top10",
-    name: "OWASP API Security Top 10 (2023)",
-    kind: "security",
-    description: "The ten most critical API risks.",
-    url: "https://github.com/OWASP/API-Security/tree/master/editions/2023/en",
-    extensions: [".md"],
-    verified: false,
-    approxSizeMb: 1,
-  },
-  {
-    id: "fastapi",
-    name: "FastAPI documentation",
-    kind: "docs",
-    description: "FastAPI guides and reference.",
-    url: "https://github.com/fastapi/fastapi/tree/master/docs/en/docs",
-    extensions: [".md"],
-    verified: false,
-    approxSizeMb: 8,
-  },
-  {
-    id: "django",
-    name: "Django documentation",
-    kind: "docs",
-    description: "Django topics, howtos and reference.",
-    url: "https://github.com/django/django/tree/main/docs",
-    extensions: [".txt", ".rst"],
-    verified: false,
-    approxSizeMb: 15,
-  },
-  {
-    id: "react",
-    name: "React documentation",
-    kind: "docs",
-    description: "Learn and reference sections of react.dev.",
-    url: "https://github.com/reactjs/react.dev/tree/main/src/content",
-    extensions: [".md"],
-    verified: false,
-    approxSizeMb: 10,
-  },
-  {
-    id: "nextjs",
-    name: "Next.js documentation",
-    kind: "docs",
-    description: "Next.js guides and API reference.",
-    url: "https://github.com/vercel/next.js/tree/canary/docs",
-    extensions: [".md", ".mdx"],
-    verified: false,
-    approxSizeMb: 40,
-  },
-  {
-    id: "typescript",
-    name: "TypeScript handbook",
-    kind: "docs",
-    description: "The TypeScript handbook and reference.",
-    url: "https://github.com/microsoft/TypeScript-Website/tree/v2/packages/documentation/copy/en",
-    extensions: [".md"],
-    verified: false,
-    approxSizeMb: 5,
-  },
-  {
-    id: "nodejs",
-    name: "Node.js API documentation",
-    kind: "docs",
-    description: "Node.js built-in module reference.",
-    url: "https://github.com/nodejs/node/tree/main/doc/api",
-    extensions: [".md"],
-    verified: false,
-    approxSizeMb: 15,
-  },
-  {
-    id: "mdn-web",
-    name: "MDN Web Docs (web)",
-    kind: "docs",
-    description: "HTML, CSS, JavaScript and Web API reference. Large.",
-    url: "https://github.com/mdn/content/tree/main/files/en-us/web",
-    extensions: [".md"],
-    verified: false,
-    approxSizeMb: 250,
-  },
-  {
-    id: "tailwind",
-    name: "Tailwind CSS documentation",
-    kind: "docs",
-    description: "Utility classes and configuration.",
-    url: "https://github.com/tailwindlabs/tailwindcss.com/tree/main/src/docs",
-    extensions: [".mdx", ".md"],
-    verified: false,
-    approxSizeMb: 5,
-  },
-  {
-    id: "wcag",
-    name: "WCAG 2.2 understanding documents",
-    kind: "ux",
-    description: "What each WCAG success criterion means and how to meet it.",
-    url: "https://github.com/w3c/wcag/tree/main/understanding",
-    extensions: [".html"],
-    verified: false,
-    approxSizeMb: 5,
-  },
-];
+export { PACK_CATALOG };
 
-const TEXT_EXT = [".md", ".mdx", ".markdown", ".txt", ".rst", ".html", ".htm", ".pdf"];
+const TEXT_EXT = [
+  ".md",
+  ".mdx",
+  ".markdown",
+  ".txt",
+  ".rst",
+  ".adoc",
+  ".asc",
+  ".html",
+  ".htm",
+  ".sgml",
+  ".pdf",
+];
 const MAX_DOC_BYTES = 6 * 1024 * 1024;
 const CHUNK = 1400;
 
@@ -253,6 +138,16 @@ async function readDocument(file: string): Promise<string | null> {
   }
   const raw = fs.readFileSync(file, "utf8");
   if (ext === ".html" || ext === ".htm") return htmlToText(raw);
+  // DocBook SGML (PostgreSQL): section titles become headings, the other tags go.
+  if (ext === ".sgml")
+    return htmlToText(
+      raw
+        .replace(/<title>([\s\S]*?)<\/title>/gi, (_m, t: string) => `<h2>${t}</h2>`)
+        .replace(/&[a-z]+;/gi, " "),
+    );
+  // AsciiDoc (Pro Git): "== Title" headings become Markdown headings for the chunker.
+  if (ext === ".asc" || ext === ".adoc")
+    return raw.replace(/^(={1,4})\s+(.+)$/gm, (_m, eq: string, t: string) => `${"#".repeat(eq.length)} ${t}`);
   return raw;
 }
 

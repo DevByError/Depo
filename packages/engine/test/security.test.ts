@@ -300,6 +300,12 @@ describe("security tools (Phase 6 acceptance)", () => {
   test("the Security agent finds the seeded problems, they get fixed, and a rescan proves it", async () => {
     const t = tempDir("depo sec accept");
     cleanup.push(t.cleanup);
+    // Built-in rules only: installed scanners (Semgrep, Bandit...) would add findings of their own.
+    const savedPath = process.env.PATH;
+    process.env.PATH = "";
+    cleanup.push(() => {
+      process.env.PATH = savedPath;
+    });
     engine = createEngine({ dataRoot: path.join(t.dir, "data"), token: TEST_TOKEN, heartbeatMs: 60_000 });
     await engine.start();
     const root = path.join(t.dir, "ws");

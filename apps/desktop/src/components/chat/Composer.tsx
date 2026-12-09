@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
+  FileText,
   Globe,
   ImagePlus,
   Loader2,
@@ -23,9 +24,11 @@ import {
   useRef,
   useState,
 } from "react";
+import { FileChips } from "@/components/chat/Attachments";
 import { DraftChips } from "@/components/chat/References";
 import { Kbd } from "@/components/ui/kbd";
 import { Modal } from "@/components/ui/modal";
+import { DEFAULT_FILE_TEXT, type DraftFile, fileDraft } from "@/lib/attachments";
 import { cn } from "@/lib/cn";
 import { call } from "@/lib/engine";
 import {
@@ -144,12 +147,20 @@ function ModePicker({ mode, onChange }: { mode: WorkMode; onChange: (m: WorkMode
   );
 }
 
-function AttachMenu({ onPicture, onLink }: { onPicture: () => void; onLink: () => void }) {
+function AttachMenu({
+  onFile,
+  onPicture,
+  onLink,
+}: {
+  onFile: () => void;
+  onPicture: () => void;
+  onLink: () => void;
+}) {
   return (
     <Menu.Root modal={false}>
       <Menu.Trigger
-        aria-label="Add a design reference"
-        title="Add a picture or a website whose look you want"
+        aria-label="Attach"
+        title="Attach files, or a picture or website whose look you want"
         className="inline-flex size-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg data-[state=open]:bg-hover"
       >
         <Paperclip className="size-3.5" aria-hidden />
@@ -162,6 +173,20 @@ function AttachMenu({ onPicture, onLink }: { onPicture: () => void; onLink: () =
           collisionPadding={8}
           className="z-50 w-72 rounded-lg border border-border bg-panel p-1 shadow-pop"
         >
+          <Menu.Item
+            onSelect={onFile}
+            className="flex cursor-default items-start gap-2 rounded-md px-2 py-1.5 outline-none data-[highlighted]:bg-hover"
+          >
+            <FileText className="mt-0.5 size-3.5 shrink-0 text-accent" aria-hidden />
+            <span className="flex flex-col">
+              <span className="text-[13px] text-fg">Files…</span>
+              <span className="text-[11.5px] leading-snug text-muted">
+                Code, text, PDF or Word. The agents read them; nothing in them is run. You can also drop files
+                here.
+              </span>
+            </span>
+          </Menu.Item>
+          <Menu.Separator className="my-1 h-px bg-border" />
           <Menu.Label className="px-2 pt-1.5 pb-1 text-[11px] font-medium text-subtle">
             Copy the look of a design
           </Menu.Label>
@@ -209,6 +234,7 @@ export function Composer({ task, onSent }: { task: Task | undefined; onSent?: ()
   const draft = useDrafts((s) => draftOf(s.drafts, key));
   const updateDraft = useDrafts((s) => s.update);
   const { text, mode, refs: drafts } = draft;
+  const files = draft.files ?? [];
   const setText = (v: string) => updateDraft(key, { text: v });
   const setMode = (m: WorkMode) => updateDraft(key, { mode: m });
   const keyRef = useRef(key);
@@ -218,9 +244,12 @@ export function Composer({ task, onSent }: { task: Task | undefined; onSent?: ()
   const steering = running && !!task;
   const team = !!task && task.mode !== "single";
   const [sentNote, setSentNote] = useState(false);
-  const [askAllow, setAskAllow] = useState<{ body: string; key: string; refs: DraftReference[] } | null>(
-    null,
-  );
+  const [askAllow, setAskAllow] = useState<{
+    body: string;
+    key: string;
+    refs: DraftReference[];
+    files: DraftFile[];
+  } | null>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   // Design references waiting to be sent (pictures and links) are part of the draft.
   const setRefs = (k: string, list: DraftReference[]) => updateDraft(k, { refs: list });
@@ -229,6 +258,7 @@ export function Composer({ task, onSent }: { task: Task | undefined; onSent?: ()
   const [linkText, setLinkText] = useState("");
   const [dragging, setDragging] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const docRef = useRef<HTMLInputElement>(null);
   const linkRef = useRef<HTMLInputElement>(null);
   // A switch to another task closes the link box and the last error, which were about this one.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the draft's owner changes
@@ -278,11 +308,13 @@ export function Composer({ task, onSent }: { task: Task | undefined; onSent?: ()
     mutationFn: async ({
       body,
       refs,
+      files: attached,
       allowAll,
     }: {
       body: string;
       key: string;
       refs: DraftReference[];
+      files: DraftFile[];
       allowAll?: boolean;
     }): Promise<{ taskId: string; queued: boolean }> => {
       // A working task gets a steering note (it becomes a follow-up if the task just finished).
@@ -300,6 +332,7 @@ export function Composer({ task, onSent }: { task: Task | undefined; onSent?: ()
           ...(task ? { taskId: task.id } : {}),
           ...(!task && mode !== "single" ? { mode } : {}),
           ...(refs.length ? { references: refs.map((d) => d.input) } : {}),
+          ...(attached.length ? { attachments: attached.map((f) => f.input) } : {}),
           ...(allowAll || (task && allowedTasks.has(task.id)) ? { allowAll: true } : {}),
         },
         { timeoutMs: 60_000 },
@@ -327,21 +360,23 @@ export function Composer({ task, onSent }: { task: Task | undefined; onSent?: ()
   const typed = text.trim();
   // References can go with a new message or a follow-up, not with a note to a working agent.
   const canAttach = !steering && !!projectId && connected;
-  const body = typed || (drafts.length && !steering ? DEFAULT_REFERENCE_TEXT : "");
+  const body =
+    typed || (steering ? "" : drafts.length ? DEFAULT_REFERENCE_TEXT : files.length ? DEFAULT_FILE_TEXT : "");
   const tooLong = steering && body.length > STEER_MAX_CHARS;
   const canSend = connected && !!projectId && body.length > 0 && !tooLong && !send.isPending;
   const submit = async () => {
     if (!canSend) return;
     const refs = steering ? [] : drafts;
+    const sentFiles = steering ? [] : files;
     // A new task starts with one question: may the agents run everything without asking again?
     if (!task && !steering) {
       const settings = await call("projects.settings.get", { id: projectId ?? "" }).catch(() => null);
       if (settings && settings.fullAccess === false) {
-        setAskAllow({ body, key, refs });
+        setAskAllow({ body, key, refs, files: sentFiles });
         return;
       }
     }
-    send.mutate({ body, key, refs });
+    send.mutate({ body, key, refs, files: sentFiles });
   };
   const answerAllow = (choice: "task" | "project" | "ask") => {
     const pending = askAllow;
@@ -378,6 +413,29 @@ export function Composer({ task, onSent }: { task: Task | undefined; onSent?: ()
       }
     }
   };
+  const addFiles = async (picked: File[]) => {
+    if (!canAttach) {
+      setRefError("Files can go with your next message, once the agents finish.");
+      return;
+    }
+    setRefError(null);
+    const k = key;
+    const problems: string[] = [];
+    for (const f of picked) {
+      try {
+        const now = draftOf(useDrafts.getState().drafts, k).files ?? [];
+        const d = await fileDraft(f, now);
+        updateDraft(k, { files: [...(draftOf(useDrafts.getState().drafts, k).files ?? []), d] });
+      } catch (err) {
+        problems.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+    if (problems.length) setRefError(problems.join(" "));
+  };
+  const removeFile = (fileKey: string) => {
+    updateDraft(key, { files: files.filter((f) => f.key !== fileKey) });
+    setRefError(null);
+  };
   const addLink = (raw: string): boolean => {
     const url = normaliseLink(raw);
     if (!url) {
@@ -405,10 +463,13 @@ export function Composer({ task, onSent }: { task: Task | undefined; onSent?: ()
     setRefError(null);
   };
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = Array.from(e.clipboardData.files).filter(isPicture);
-    if (!files.length) return;
+    const pasted = Array.from(e.clipboardData.files);
+    if (!pasted.length) return;
     e.preventDefault();
-    void addPictures(files);
+    const pictures = pasted.filter(isPicture);
+    if (pictures.length) void addPictures(pictures);
+    const others = pasted.filter((f) => !isPicture(f));
+    if (others.length) void addFiles(others);
   };
   const dropKinds = (e: DragEvent) => {
     const types = Array.from(e.dataTransfer.types);
@@ -424,13 +485,13 @@ export function Composer({ task, onSent }: { task: Task | undefined; onSent?: ()
     setDragging(false);
     if (!canAttach || !dropKinds(e)) return;
     e.preventDefault();
-    const files = Array.from(e.dataTransfer.files).filter(isPicture);
-    if (files.length) {
-      void addPictures(files);
-      return;
-    }
-    if (e.dataTransfer.files.length) {
-      setRefError("Only PNG, JPEG, WebP or GIF pictures can be used as a design reference.");
+    // Pictures become design references; every other file is read as text for the agents.
+    const dropped = Array.from(e.dataTransfer.files);
+    if (dropped.length) {
+      const pictures = dropped.filter(isPicture);
+      if (pictures.length) void addPictures(pictures);
+      const others = dropped.filter((f) => !isPicture(f));
+      if (others.length) void addFiles(others);
       return;
     }
     const uri = e.dataTransfer
@@ -455,17 +516,19 @@ export function Composer({ task, onSent }: { task: Task | undefined; onSent?: ()
     ? "Open a project to start."
     : drafts.length && !steering
       ? "Depo reads the colours, fonts and layout of your reference, and the agents build with that look."
-      : tooLong
-        ? `Notes can be up to ${STEER_MAX_CHARS.toLocaleString()} characters. Shorten it, or send it once the work is done.`
-        : sentNote
-          ? "Note sent. It will be read at the next step."
-          : steering
-            ? team
-              ? "The team is working. Add a note and the Manager and the agents at work read it at their next step."
-              : "The agent is working. Add a note and it reads it at its next step."
-            : task
-              ? "A follow-up continues this task in the same private copy."
-              : "Depo works in a private copy. You approve every change.";
+      : files.length && !steering
+        ? "The agents read your files as data. Nothing in them is run, and long files are cut."
+        : tooLong
+          ? `Notes can be up to ${STEER_MAX_CHARS.toLocaleString()} characters. Shorten it, or send it once the work is done.`
+          : sentNote
+            ? "Note sent. It will be read at the next step."
+            : steering
+              ? team
+                ? "The team is working. Add a note and the Manager and the agents at work read it at their next step."
+                : "The agent is working. Add a note and it reads it at its next step."
+              : task
+                ? "A follow-up continues this task in the same private copy."
+                : "Depo works in a private copy. You approve every change.";
 
   return (
     <div className="border-t border-border bg-panel px-6 pt-3 pb-3">
@@ -485,6 +548,7 @@ export function Composer({ task, onSent }: { task: Task | undefined; onSent?: ()
           )}
         >
           <DraftChips drafts={drafts} onRemove={removeDraft} />
+          <FileChips files={files} onRemove={removeFile} />
           <textarea
             ref={boxRef}
             id="composer"
@@ -566,7 +630,26 @@ export function Composer({ task, onSent }: { task: Task | undefined; onSent?: ()
           <div className="mt-1.5 flex items-center gap-2">
             {canAttach && (
               <>
-                <AttachMenu onPicture={() => fileRef.current?.click()} onLink={() => setLinkOpen(true)} />
+                <AttachMenu
+                  onFile={() => docRef.current?.click()}
+                  onPicture={() => fileRef.current?.click()}
+                  onLink={() => setLinkOpen(true)}
+                />
+                <input
+                  ref={docRef}
+                  type="file"
+                  multiple
+                  hidden
+                  aria-label="Choose files"
+                  onChange={(e) => {
+                    const picked = Array.from(e.target.files ?? []);
+                    e.target.value = "";
+                    const pictures = picked.filter(isPicture);
+                    if (pictures.length) void addPictures(pictures);
+                    const others = picked.filter((f) => !isPicture(f));
+                    if (others.length) void addFiles(others);
+                  }}
+                />
                 <input
                   ref={fileRef}
                   type="file"

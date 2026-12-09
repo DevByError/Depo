@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { useMemo } from "react";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
+import { MessageFiles } from "@/components/chat/Attachments";
 import { Composer } from "@/components/chat/Composer";
 import { PlanCard } from "@/components/chat/PlanCard";
 import { MessageReferences } from "@/components/chat/References";
@@ -487,6 +488,7 @@ function TurnView({
           {turn.user.references?.length ? (
             <MessageReferences taskId={taskId} items={turn.user.references} />
           ) : null}
+          {turn.user.attachments?.length ? <MessageFiles items={turn.user.attachments} /> : null}
         </div>
       )}
       {turn.plan && <PlanCard plan={turn.plan.plan} />}

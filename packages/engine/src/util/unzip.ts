@@ -4,8 +4,8 @@ import zlib from "node:zlib";
 
 /**
  * A small ZIP reader that works on a file on disk (random access, so a very large archive such as
- * an OSV dump never has to fit in memory). Supports stored and deflated entries; refuses ZIP64,
- * encrypted entries and path tricks ("zip slip").
+ * an OSV dump never has to fit in memory). Supports stored and deflated entries and ZIP64 (big
+ * archives, or more than 65,535 entries); refuses encrypted entries and path tricks ("zip slip").
  */
 export interface ZipEntry {
   name: string;
@@ -19,6 +19,15 @@ export interface ZipEntry {
 const EOCD = 0x06054b50;
 const CEN = 0x02014b50;
 const LOC = 0x04034b50;
+const EOCD64 = 0x06064b50;
+const EOCD64_LOCATOR = 0x07064b50;
+
+/** A 64-bit little-endian size or offset as a number (archives far below 2^53 bytes). */
+function u64(buf: Buffer, at: number): number {
+  const v = buf.readBigUInt64LE(at);
+  if (v > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("The .zip file is too large.");
+  return Number(v);
+}
 
 function readAt(fd: number, pos: number, len: number): Buffer {
   const buf = Buffer.alloc(len);
@@ -45,11 +54,21 @@ export function listZip(file: string): ZipEntry[] {
       }
     }
     if (eocd < 0) throw new Error("This is not a valid .zip file.");
-    const count = tail.readUInt16LE(eocd + 10);
-    const cdSize = tail.readUInt32LE(eocd + 12);
-    const cdOffset = tail.readUInt32LE(eocd + 16);
-    if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff)
-      throw new Error("ZIP64 archives are not supported.");
+    let count = tail.readUInt16LE(eocd + 10);
+    let cdSize = tail.readUInt32LE(eocd + 12);
+    let cdOffset = tail.readUInt32LE(eocd + 16);
+    // ZIP64 (big archives, or more than 65,535 entries): the real numbers are in the ZIP64 record,
+    // which the locator right before the normal end record points to.
+    if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+      const at = eocd - 20;
+      if (at < 0 || tail.readUInt32LE(at) !== EOCD64_LOCATOR) throw new Error("The .zip file is damaged.");
+      const recordAt = u64(tail, at + 8);
+      const rec = readAt(fd, recordAt, 56);
+      if (rec.length < 56 || rec.readUInt32LE(0) !== EOCD64) throw new Error("The .zip file is damaged.");
+      count = u64(rec, 32);
+      cdSize = u64(rec, 40);
+      cdOffset = u64(rec, 48);
+    }
     const cd = readAt(fd, cdOffset, cdSize);
     const out: ZipEntry[] = [];
     let p = 0;
@@ -57,16 +76,33 @@ export function listZip(file: string): ZipEntry[] {
       if (p + 46 > cd.length || cd.readUInt32LE(p) !== CEN) throw new Error("The .zip file is damaged.");
       const flags = cd.readUInt16LE(p + 8);
       const method = cd.readUInt16LE(p + 10);
-      const compressedSize = cd.readUInt32LE(p + 20);
-      const usize = cd.readUInt32LE(p + 24);
+      let compressedSize = cd.readUInt32LE(p + 20);
+      let usize = cd.readUInt32LE(p + 24);
       const nameLen = cd.readUInt16LE(p + 28);
       const extraLen = cd.readUInt16LE(p + 30);
       const commentLen = cd.readUInt16LE(p + 32);
-      const offset = cd.readUInt32LE(p + 42);
+      let offset = cd.readUInt32LE(p + 42);
       const name = cd
         .subarray(p + 46, p + 46 + nameLen)
         .toString("utf8")
         .replace(/\\/g, "/");
+      // ZIP64 entry: the fields set to 0xFFFFFFFF are in the 0x0001 extra field, in this order.
+      if (usize === 0xffffffff || compressedSize === 0xffffffff || offset === 0xffffffff) {
+        const extra = cd.subarray(p + 46 + nameLen, p + 46 + nameLen + extraLen);
+        let q = 0;
+        while (q + 4 <= extra.length && extra.readUInt16LE(q) !== 0x0001) q += 4 + extra.readUInt16LE(q + 2);
+        if (q + 4 > extra.length) throw new Error("The .zip file is damaged.");
+        let r = q + 4;
+        const next = () => {
+          if (r + 8 > extra.length) throw new Error("The .zip file is damaged.");
+          const v = u64(extra, r);
+          r += 8;
+          return v;
+        };
+        if (usize === 0xffffffff) usize = next();
+        if (compressedSize === 0xffffffff) compressedSize = next();
+        if (offset === 0xffffffff) offset = next();
+      }
       p += 46 + nameLen + extraLen + commentLen;
       if (flags & 1) throw new Error("Encrypted .zip files are not supported.");
       out.push({ name, size: usize, compressedSize, method, offset, isDir: name.endsWith("/") });

@@ -1,5 +1,6 @@
 import type { WorkMode } from "@depo/shared";
 import { create } from "zustand";
+import type { DraftFile } from "@/lib/attachments";
 import type { DraftReference } from "@/lib/references";
 
 /**
@@ -48,9 +49,11 @@ export interface ComposerDraft {
   text: string;
   mode: WorkMode;
   refs: DraftReference[];
+  /** Code, text, PDF or Word files (kept for the session, like pictures). */
+  files?: DraftFile[];
 }
 
-const EMPTY: ComposerDraft = { text: "", mode: "single", refs: [] };
+const EMPTY: ComposerDraft = { text: "", mode: "single", refs: [], files: [] };
 const STORE_KEY = "depo.composer.drafts";
 
 /** The draft's key: the task, or the new-task composer of the project. */

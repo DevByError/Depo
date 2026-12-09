@@ -7,6 +7,8 @@ import { cn } from "@/lib/cn";
 import { call } from "@/lib/engine";
 import { useEngine } from "@/store/engine";
 import { useUi } from "@/store/ui";
+import { McpRecommended, McpRegistrySearch } from "./McpCatalog";
+import { SkillsTable } from "./SkillsTable";
 
 type Sub = "skills" | "mcp";
 
@@ -230,19 +232,20 @@ function SkillsSection() {
             Check for updates
           </Button>
         </div>
-        {(list.data?.skills ?? []).length === 0 && (
-          <p className="text-[13px] text-muted">No skills installed yet.</p>
-        )}
-        {(list.data?.skills ?? []).map((s) => (
-          <SkillCard
-            key={s.id}
-            skill={s}
-            projectId={projectId}
-            agentIds={(agents.data?.agents ?? []).map((a) => a.id)}
-            update={updates.data?.updates.find((u) => u.id === s.id)?.available ?? false}
-            onChange={refresh}
-          />
-        ))}
+        <SkillsTable
+          skills={list.data?.skills ?? []}
+          agentIds={(agents.data?.agents ?? []).map((a) => a.id)}
+          onChange={refresh}
+          renderDetails={(s) => (
+            <SkillCard
+              skill={s}
+              projectId={projectId}
+              agentIds={(agents.data?.agents ?? []).map((a) => a.id)}
+              update={updates.data?.updates.find((u) => u.id === s.id)?.available ?? false}
+              onChange={refresh}
+            />
+          )}
+        />
       </section>
 
       <CreateSkill onDone={refresh} />
@@ -587,7 +590,10 @@ function McpSection() {
           </p>
         )}
       </section>
+      <McpRecommended onAdded={refresh} />
+      <McpRegistrySearch onAdded={refresh} />
       <section aria-label="MCP servers" className="flex flex-col gap-3">
+        <h2 className="text-sm font-semibold text-fg">Your MCP servers</h2>
         {(list.data?.servers ?? []).length === 0 && (
           <p className="text-[13px] text-muted">No MCP servers yet.</p>
         )}

@@ -49,6 +49,7 @@ import type { PreviewHooks } from "../tools/preview-tools";
 import { describeError } from "../util/errors";
 import { computeChanges } from "../workspace/changes";
 import type { ProjectService, Workspace } from "../workspace/service";
+import { attachmentMeta, attachmentsPrompt, type StoredAttachment, withoutAttachments } from "./attachments";
 import { isCodeDump } from "./codedump";
 import {
   type FinishDeps,
@@ -403,6 +404,7 @@ export class TaskManager {
         const steer = (c as Partial<StoredNote>).steer;
         const refIds = (c as { references?: string[] }).references ?? [];
         const mine = refIds.length ? refs.filter((r) => refIds.includes(r.id)) : [];
+        const files = (c as { attachments?: StoredAttachment[] }).attachments ?? [];
         items.push({
           id: m.id,
           role: "user",
@@ -419,6 +421,7 @@ export class TaskManager {
               }
             : {}),
           ...(mine.length ? { references: mine } : {}),
+          ...(files.length ? { attachments: attachmentMeta(files) } : {}),
         });
       }
     }
@@ -468,6 +471,7 @@ export class TaskManager {
     taskId?: string,
     mode?: WorkMode,
     references: ReferenceInput[] = [],
+    attachments: StoredAttachment[] = [],
   ): Task {
     if (references.length && !this.o.references) throw new Error("Design references are not available.");
     const project = this.o.db.select().from(projects).where(eq(projects.id, projectId)).get();
@@ -489,7 +493,11 @@ export class TaskManager {
       // The same request again while the first copy still works (the owner thought it was stuck,
       // or the link dropped while sending): open the working task instead of starting a second
       // run that competes for the same model and GPU.
-      const sig = requestSignature(projectId, text, references);
+      const sig = requestSignature(
+        projectId,
+        attachments.length ? `${text}\n${attachments.map((a) => a.name).join("\n")}` : text,
+        references,
+      );
       for (const [k, t] of this.bySignature) if (!this.running.has(t)) this.bySignature.delete(k);
       const same = this.bySignature.get(sig);
       if (same) {
@@ -528,6 +536,7 @@ export class TaskManager {
       role: "user",
       content: text,
       ...(refIds.length ? { references: refIds } : {}),
+      ...(attachments.length ? { attachments } : {}),
     } as ChatMessage);
     this.launch(id, projectId, taskId ? "task continued" : "task started", mode);
     return this.get(id).task;
@@ -1049,7 +1058,11 @@ ${d.detail}`
     let history = this.loadHistory(taskId);
     if (retry) history = forRetry(history);
     const followUp = isFollowUp(history);
-    const asked = followUp ? (history.at(-1)?.content ?? "").replace(/\s+/g, " ").trim() : "";
+    const asked = followUp
+      ? withoutAttachments(history.at(-1)?.content ?? "")
+          .replace(/\s+/g, " ")
+          .trim()
+      : "";
     emit({
       type: "planning",
       text: `Working on: ${asked ? (asked.length > 120 ? `${asked.slice(0, 119)}…` : asked) : row.title}`,
@@ -1069,7 +1082,7 @@ ${d.detail}`
     const earlier = followUp && isGoOn(asked) ? this.unfinishedPlan(row) : null;
     const planned = earlier
       ? earlier.plan
-      : buildPlan(followUp ? (history.at(-1)?.content ?? asked) : row.prompt);
+      : buildPlan(followUp ? withoutAttachments(history.at(-1)?.content ?? asked) : row.prompt);
     const state = newStepPlan(planned, messageId);
     if (earlier)
       for (const s of state.steps)
@@ -1462,7 +1475,11 @@ ${d.detail}`
     this.o.indexer?.ensure(project.id);
     emit({ type: "planning", text: `Team mode "${mode}": ${row.title}`, status: "started" });
     // The owner's design references: one brief for every agent, also kept on the blackboard.
-    const brief = [startNote && `Already done by Depo:\n${startNote}`, this.o.references?.brief(taskId) ?? ""]
+    const brief = [
+      startNote && `Already done by Depo:\n${startNote}`,
+      this.o.references?.brief(taskId) ?? "",
+      this.attachedFiles(taskId),
+    ]
       .filter(Boolean)
       .join("\n\n");
     if (brief) this.blackboard.write(project.id, "design-reference.md", brief, "engine", taskId);
@@ -1801,6 +1818,16 @@ ${d.detail}`
 
   // ---- persistence -----------------------------------------------------------------------
 
+  /** Every file the owner attached in this task, as the agents read them (team modes). */
+  private attachedFiles(taskId: string): string {
+    const files: StoredAttachment[] = [];
+    for (const m of this.o.db.select().from(messages).where(eq(messages.taskId, taskId)).all()) {
+      const c = JSON.parse(m.content) as { role?: string; attachments?: StoredAttachment[] };
+      if (c.role === "user" && c.attachments) files.push(...c.attachments);
+    }
+    return attachmentsPrompt(files);
+  }
+
   private loadHistory(taskId: string): ChatMessage[] {
     const out: ChatMessage[] = [];
     let withRefs = -1;
@@ -1815,13 +1842,18 @@ ${d.detail}`
         fromDepo: _d,
         steer,
         references,
+        attachments,
         ...c
       } = JSON.parse(m.content) as ChatMessage & {
         isError?: boolean;
         fromDepo?: boolean;
         steer?: StoredNote["steer"];
         references?: string[];
+        attachments?: StoredAttachment[];
       };
+      // Attached files travel with the message that brought them, as marked untrusted data.
+      if (attachments?.length && c.role === "user")
+        (c as ChatMessage).content = `${c.content}\n\n${attachmentsPrompt(attachments)}`;
       // Steering notes: read ones as the agent saw them, ones that became a turn as plain
       // requests; queued and unread notes are not part of the conversation.
       if (steer?.state === "delivered") out.push({ role: "user", content: steerPrompt([c.content]) });
@@ -1949,7 +1981,7 @@ export async function runUntilWorking(o: {
 }
 
 function requestText(prompt: string, history: ChatMessage[]): string {
-  const last = [...history].reverse().find((m) => m.role === "user")?.content ?? "";
+  const last = withoutAttachments([...history].reverse().find((m) => m.role === "user")?.content ?? "");
   return last && last !== prompt ? `${prompt}\n${last}` : prompt;
 }
 
