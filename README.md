@@ -44,7 +44,8 @@ Depo uses whatever Ollama has. Pick by your graphics card (VRAM):
 |---|---|---|
 | 4 GB (e.g. GTX 1650) | `ollama pull qwen2.5-coder:3b` | fast (15 to 26 tokens/s); the 7b runs at about 1.6 tokens/s here, too slow to use except for a stuck step |
 | 6 to 8 GB | `ollama pull qwen2.5-coder:7b` | good balance |
-| 12 GB or more | `ollama pull qwen2.5-coder:14b` (or a larger Qwen3-Coder) | best results |
+| 12 GB | `ollama pull qwen2.5-coder:14b` (or a larger Qwen3-Coder) | best results |
+| 16 GB or more (e.g. RTX 5060 Ti 16 GB) | `ollama pull ornith-1.5:9b` (6.6 GB, tools, 256K context) | then `qwen2.5-coder:14b` as the second coder; Auto-Fit may still suggest the larger `qwen3-coder:30b` |
 
 Optional: `ollama pull nomic-embed-text` (semantic search), a vision model such as `qwen2.5vl:3b` (to compare a page with a design picture).
 
