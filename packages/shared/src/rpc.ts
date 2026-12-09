@@ -24,6 +24,7 @@ import {
   TeamTimelineSchema,
   WorkModeSchema,
 } from "./agents";
+import { AttachmentInputsSchema, AttachmentSchema } from "./attachments";
 import { blueprintMethods } from "./blueprints";
 import { CodeMapMethods } from "./codemap";
 import { DevDbMethods } from "./devdb";
@@ -33,6 +34,8 @@ import {
   KnowledgeCatalogEntrySchema,
   KnowledgeHitSchema,
   KnowledgePackSchema,
+  McpCatalogEntrySchema,
+  McpRegistryHitSchema,
   McpServerSchema,
   OsvStatusSchema,
   ScoreSchema,
@@ -351,6 +354,8 @@ export const ChatItemSchema = z.object({
   steer: SteerInfoSchema.optional(),
   /** User items only: pictures and links sent as design references, and what Depo read from them. */
   references: z.array(DesignReferenceSchema).optional(),
+  /** User items only: files attached to the message (their text goes to the agents, not here). */
+  attachments: z.array(AttachmentSchema).optional(),
 });
 export type ChatItem = z.infer<typeof ChatItemSchema>;
 
@@ -378,6 +383,8 @@ const TaskMethods = {
         mode: WorkModeSchema.optional(),
         /** Pictures or links whose look the owner wants (design references). */
         references: ReferenceInputsSchema.optional(),
+        /** Code, text, PDF or Word files; read as text and given to the agents as untrusted data. */
+        attachments: AttachmentInputsSchema.optional(),
         /** The owner allowed everything for this task: commands and tools run without asking again. */
         allowAll: z.boolean().optional(),
       })
@@ -749,6 +756,23 @@ const TaskMethods = {
       })
       .strict(),
     result: McpServerSchema,
+  },
+  "mcp.catalog": {
+    params: z.object({}).strict(),
+    result: z.object({ entries: z.array(McpCatalogEntrySchema) }),
+  },
+  "mcp.addRecommended": {
+    params: z
+      .object({
+        id: z.string().max(60),
+        values: z.record(z.string().max(60), z.string().max(2000)).optional(),
+      })
+      .strict(),
+    result: McpServerSchema,
+  },
+  "mcp.registrySearch": {
+    params: z.object({ query: z.string().min(2).max(100) }).strict(),
+    result: z.object({ hits: z.array(McpRegistryHitSchema) }),
   },
   "mcp.test": {
     params: z.object({ id: z.string() }).strict(),

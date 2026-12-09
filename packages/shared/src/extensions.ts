@@ -90,8 +90,55 @@ export const KnowledgeCatalogEntrySchema = z.object({
   extensions: z.array(z.string()),
   verified: z.boolean(),
   approxSizeMb: z.number(),
+  /** The documents' licence as the repository states it ("" when it states none). */
+  licence: z.string().optional(),
+  /** Large packs are left out of "Install all" unless ticked. */
+  large: z.boolean().optional(),
   installed: z.boolean(),
 });
+
+/** A recommended MCP server Depo can add with one click (added disabled). */
+export const McpCatalogEntrySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  title: z.string(),
+  description: z.string(),
+  access: z.array(z.enum(["files", "network", "commands", "browser", "database", "account"])),
+  accessNote: z.string(),
+  repo: z.string(),
+  licence: z.string(),
+  maintainer: z.string(),
+  runtime: z.enum(["npx", "uvx", "docker"]),
+  command: z.string(),
+  args: z.array(z.string()),
+  inputs: z.array(
+    z.object({
+      key: z.string(),
+      label: z.string(),
+      kind: z.enum(["folder", "file", "secret"]),
+      env: z.string().optional(),
+      placeholder: z.string().optional(),
+    }),
+  ),
+  smallModel: z.enum(["good", "fair", "hard"]),
+  smallModelNote: z.string(),
+  installed: z.boolean(),
+  /** The runtime (npx, uvx or docker) was found on this PC. */
+  ready: z.boolean(),
+});
+export type McpCatalogEntry = z.infer<typeof McpCatalogEntrySchema>;
+
+/** A server found in the official MCP Registry. */
+export const McpRegistryHitSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  version: z.string(),
+  repo: z.string().nullable(),
+  command: z.string().nullable(),
+  args: z.array(z.string()),
+  note: z.string().nullable(),
+});
+export type McpRegistryHit = z.infer<typeof McpRegistryHitSchema>;
 
 export const KnowledgeHitSchema = z.object({
   pack: z.string(),
