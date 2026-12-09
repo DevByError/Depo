@@ -149,6 +149,18 @@ export function blockLabel(text: string, b: Block): { path: string; body: string
     }
   }
   if (!rel) {
+    // ```ts / src/math.ts / ```ts / code / ``` : the model put the path inside the fence and opened
+    // a second fence for the code (its closing fence closed the first one).
+    const parts = body.split("\n");
+    const only = (parts[0] ?? "").replace(/^[#>*\s-]+|[*:`\s]+$/g, "");
+    const inner = /^[ \t]*(?:```+|~~~+)[\w+#-]*[ \t]*$/.test(parts[1] ?? "");
+    const named = only ? pathIn(` ${only} `) : null;
+    if (named && inner) {
+      rel = named;
+      body = parts.slice(2).join("\n");
+    }
+  }
+  if (!rel) {
     const before = text.slice(0, b.start).split("\n").slice(-3).reverse();
     for (const l of before) {
       if (!l.trim()) continue;

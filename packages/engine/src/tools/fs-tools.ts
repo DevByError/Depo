@@ -214,7 +214,7 @@ export function editFileTool(
       text = e.replaceAll ? text.split(search).join(replace) : text.replace(search, () => replace);
     } else if (count > 1) {
       throw new ToolError(
-        `Edit ${i + 1}: the search text appears ${count} times in ${clean}. Include more surrounding lines so it is unique, or set replaceAll.`,
+        `Edit ${i + 1}: the search text appears ${count} times in ${clean}. Include more surrounding lines so it is unique, or set replaceAll. If you are only adding new code (a function, a test), use append_file to add it at the end of the file instead.`,
       );
     } else {
       const loose = looseReplace(text, search, replace);

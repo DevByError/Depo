@@ -49,6 +49,7 @@ import type { PreviewHooks } from "../tools/preview-tools";
 import { describeError } from "../util/errors";
 import { computeChanges } from "../workspace/changes";
 import type { ProjectService, Workspace } from "../workspace/service";
+import { isCodeDump } from "./codedump";
 import {
   type FinishDeps,
   type FinishResult,
@@ -63,7 +64,7 @@ import { kickstart } from "./kickstart";
 import { FIX_STEPS, type LoopParams, type LoopResult, runAgentLoop } from "./loop";
 import { buildPlan, isGoOn, type RequestPlan } from "./plan";
 import { codingSystemPrompt, venvEnv } from "./prompt";
-import { missingParts, stillToDo } from "./request-check";
+import { missingParts, NOTHING_CHANGED, stillToDo } from "./request-check";
 import { restoreSavePoint, type SavePoint, takeSavePoint } from "./savepoint";
 import { isSmallModel, pickStepUp, SMALL_MODEL_TOOLS } from "./small";
 import { SteerInbox, type StoredNote, steerPrompt } from "./steer";
@@ -748,7 +749,14 @@ ${d.detail}`
           durationMs: Math.round(performance.now() - started),
         });
         // Notes nobody read: a finished run continues with them; a stopped one marks them unread.
-        const followup = (status === "review" || status === "done") && !ctl.signal.aborted && !this.stopping;
+        // ("Nothing was built" is a failed result, not a crash: notes can still continue it.)
+        const error = this.o.db.select().from(tasks).where(eq(tasks.id, id)).get()?.error ?? "";
+        const followup =
+          (status === "review" ||
+            status === "done" ||
+            (status === "failed" && error.startsWith("Nothing was built"))) &&
+          !ctl.signal.aborted &&
+          !this.stopping;
         const left = inbox.settle(followup);
         if (followup && left.length > 0) {
           this.log.info("unread notes continue the task", { taskId: id, projectId, notes: left.length });
@@ -1128,6 +1136,7 @@ ${d.detail}`
       this.addMessage(taskId, (m.role === "user" ? { ...m, fromDepo: true } : m) as ChatMessage);
 
     let finalText = "";
+    let builtNothing = false;
     if (stepMode) {
       const r = await runStepPlan({
         plan: planned,
@@ -1279,6 +1288,19 @@ ${d.detail}`
       // Whatever the model said: parts the request names that are not in the code are not done,
       // and neither is a request for a change that changed nothing.
       const missing = stillToDo(request, ws.root, result.changed, judged);
+      // The answer comes from what the tools did: an apology or an empty line from the model is
+      // replaced by the list of files that really changed.
+      if (
+        /\b(sorry|apolog|unable to|i can'?t|i cannot)/i.test(finalText) ||
+        finalText.trim().length < 8 ||
+        isCodeDump(finalText)
+      ) {
+        finalText = result.changed.length
+          ? `Depo's record of this run: ${result.changed.length} file${result.changed.length === 1 ? "" : "s"} changed (${result.changed.slice(0, 12).join(", ")}).`
+          : "Depo's record of this run: no file changed.";
+        this.addMessage(taskId, { role: "assistant", content: finalText });
+      }
+      builtNothing = missing.length > 0 && missing.every((m) => m === NOTHING_CHANGED);
       if (missing.length) {
         const note = `Not finished: the request asks for ${missing.length === 1 ? "this, and it is" : "these, and they are"} not in the code yet:\n${missing
           .slice(0, 12)
@@ -1315,7 +1337,15 @@ ${d.detail}`
       .set({ summary: finalText.slice(0, 4000), updatedAt: new Date().toISOString() })
       .where(eq(tasks.id, taskId))
       .run();
-    const cs = this.finishChanges(project.id, taskId, ws, row.title, emit, (c) => (c ? "review" : "done"));
+    const cs = this.finishChanges(project.id, taskId, ws, row.title, emit, (c) =>
+      c ? "review" : builtNothing ? "failed" : "done",
+    );
+    if (builtNothing && !cs)
+      this.o.db
+        .update(tasks)
+        .set({ error: "Nothing was built: the model changed no file. Send a follow-up to try again." })
+        .where(eq(tasks.id, taskId))
+        .run();
     this.autoMemory?.afterTask({
       projectId: project.id,
       taskId,

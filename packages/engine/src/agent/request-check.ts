@@ -182,10 +182,14 @@ export function stillToDo(
   changed: string[],
   o: { latest?: string; hasReferences?: boolean } = {},
 ): string[] {
-  const missing = missingParts(request, root);
+  const missing = [...missingParts(request, root), ...missingFunctions(o.latest ?? request, root, changed)];
   if (missing.length) return missing;
   const misplaced = misplacedFiles(request, root, changed);
   if (misplaced.length) return misplaced;
+  const untouched = untouchedTargets(o.latest ?? request, root, changed);
+  if (untouched.length) return untouched;
+  const noTest = missingTest(o.latest ?? request, changed);
+  if (noTest.length) return noTest;
   // A follow-up is judged by its own words: "how does the login work?" after "build a login"
   // asks for no change.
   return !changed.length && asksForChange(o.latest ?? request, o.hasReferences) ? [NOTHING_CHANGED] : [];
@@ -212,6 +216,102 @@ export function misplacedFiles(request: string, root: string, changed: string[])
       );
   }
   return out;
+}
+
+/**
+ * Files the request says to put work "in" or "to" ("add multiply to src/math.ts", "a test for it
+ * in src/math.test.ts") as paths with a folder. A file that does not exist yet must be written.
+ */
+export function targetFiles(request: string): string[] {
+  const out: string[] = [];
+  const re = /\b(?:to|in|into|inside)\s+[`'"(]?((?:[\w.@[\]-]+\/)+[\w.@[\]-]+\.\w{1,5})\b/gi;
+  for (const m of request.matchAll(re)) {
+    const rel = (m[1] ?? "").replace(/^\.\//, "");
+    if (!out.includes(rel)) out.push(rel);
+  }
+  return out;
+}
+
+/**
+ * A request that names a file to change or write ("a test in src/math.test.ts") and a run that
+ * never touched it (or never created it): the step must not count as done. A small model writes
+ * the first file and forgets the second. Returns one line per file for the "not done" note.
+ */
+export function untouchedTargets(request: string, root: string, changed: string[]): string[] {
+  if (!changed.length || !asksForChange(request)) return [];
+  const norm = (p: string) => p.replace(/\\/g, "/");
+  const done = new Set(changed.map(norm));
+  const out: string[] = [];
+  for (const rel of targetFiles(request)) {
+    if (done.has(rel)) continue;
+    const exists = fs.existsSync(path.join(root, rel));
+    out.push(
+      exists
+        ? `${rel} (the request names it and it has not been changed: read it and make the change there; to add a new test or function put it at the end of the file with append_file and keep what is already there)`
+        : `${rel} (the request names it and it does not exist: write it)`,
+    );
+  }
+  return out;
+}
+
+const NOT_FUNCTION_NAMES = new Set([
+  "function",
+  "method",
+  "call",
+  "fn",
+  "def",
+  "func",
+  "return",
+  "if",
+  "for",
+]);
+
+/**
+ * Functions the request names with their parameters ("add divide(a, b)"): each one has to be
+ * declared somewhere in the code once the run changed something. A passing test run does not show
+ * it: a model can test an old function under the new name.
+ */
+export function missingFunctions(request: string, root: string, changed: string[]): string[] {
+  if (!changed.length || !asksForChange(request)) return [];
+  const names = new Map<string, string>();
+  for (const m of request.matchAll(
+    /(?:^|[\s`'"(])([A-Za-z_]\w{2,})\(\s*([a-z_]\w{0,15}(?:\s*,\s*[a-z_]\w{0,15})*)\s*\)/g,
+  )) {
+    const name = m[1] ?? "";
+    if (!NOT_FUNCTION_NAMES.has(name.toLowerCase())) names.set(name, `${name}(${m[2]})`);
+  }
+  if (!names.size) return [];
+  const code = sourceCode(root);
+  const out: string[] = [];
+  for (const [name, shown] of names) {
+    const declared = new RegExp(
+      `\\b(?:function\\*?|const|let|var|def|class|fn|func|fun)\\s+${name}\\b|\\b${name}\\s*[:=]\\s*(?:async\\s*)?(?:function\\b|\\()|^\\s*(?:public |private |static |async )*${name}\\s*\\([^)]*\\)\\s*\\{`,
+      "m",
+    );
+    if (!declared.test(code))
+      out.push(
+        `the function ${shown} (it is not defined in the code: write it, not only a test. Add it at the end of the source file the request names with append_file, and do not change the functions that are already there)`,
+      );
+  }
+  return out;
+}
+
+const TEST_PATH =
+  /(^|\/)(test|tests|__tests__|spec)\/|[._-](test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]+\.py$|_test\.(py|go)$/i;
+
+/**
+ * The request asks for tests to be written ("with a test", "and tests for it", "add unit tests")
+ * and the run changed code but no test file. "Run the tests" does not count as asking.
+ */
+export function missingTest(request: string, changed: string[]): string[] {
+  if (!changed.length || !asksForChange(request)) return [];
+  const asks =
+    /\b(?:with|and|plus|add|write|include|create)\s+(?:a\s+|an\s+|some\s+|its\s+|their\s+)?(?:new\s+)?(?:unit\s+|extra\s+)?(?:tests?|specs?)\b/i.test(
+      request,
+    );
+  if (!asks) return [];
+  if (changed.some((f) => TEST_PATH.test(f.replace(/\\/g, "/")))) return [];
+  return ["a test for it (the request asks for one and no test file has been written or changed)"];
 }
 
 /** The parts of the request that are not in the code yet, as short lines for the model. */

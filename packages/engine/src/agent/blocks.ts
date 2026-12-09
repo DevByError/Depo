@@ -130,7 +130,7 @@ export function blockCalls(
   text: string,
   root: string,
   toolNames: string[],
-  opts: { newFiles?: boolean } = {},
+  opts: { newFiles?: boolean; pastedBefore?: Set<string> } = {},
 ): BlockCalls {
   const can = new Set(toolNames);
   const none: BlockCalls = { calls: [], rest: text, existing: [], unfinished: 0 };
@@ -210,7 +210,20 @@ export function blockCalls(
       }
       if (!cb.closed || !can.has("write_file") || !isWholeFile(label.body)) continue;
       if (fs.existsSync(path.join(root, label.path)) && !made.has(label.path)) {
-        existing.add(label.path);
+        const call = changeForExisting(
+          root,
+          label.path,
+          label.body,
+          can,
+          opts.pastedBefore?.has(label.path) ?? false,
+        );
+        if (call) {
+          items.push({ at: cb.start, name: call.name, args: call.args });
+          made.add(label.path);
+          const above = text.slice(0, cb.start).replace(/\s+$/, "");
+          const lineStart = above.lastIndexOf("\n") + 1;
+          cut.push({ start: onlyPath(above, label.path) ? lineStart : cb.start, end: cb.end });
+        } else existing.add(label.path);
         continue;
       }
       if (made.has(label.path)) continue;
@@ -244,6 +257,67 @@ export function blockCalls(
   }
   rest += text.slice(from);
   return { calls, rest: rest.replace(/\n{3,}/g, "\n\n").trim(), existing: [...existing], unfinished };
+}
+
+function onlyPath(above: string, rel: string): boolean {
+  const last = above.slice(above.lastIndexOf("\n") + 1);
+  return last.replace(/^[#>*\s-]+|[*:`\s]+$/g, "").replace(/^`/, "") === rel;
+}
+
+const significant = (s: string) =>
+  s
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 1);
+
+/**
+ * A whole-file block for a file that exists. A small model writes the part it means to add (a new
+ * function) or the file with the addition: Depo works out which, so nothing is lost.
+ *  - the old file plus more at the end -> append_file of the new tail
+ *  - only new lines -> append_file
+ *  - mostly the old lines (the model rewrote the file with a change) -> one exact edit_file of
+ *    the whole old text
+ *  - anything else -> null (the model is asked for an edit block).
+ */
+export function changeForExisting(
+  root: string,
+  rel: string,
+  body: string,
+  can: Set<string>,
+  /** The model pasted this file whole before and was told to use an edit: now its new lines are added. */
+  again = false,
+): { name: string; args: Record<string, unknown> } | null {
+  let old: string;
+  try {
+    old = fs.readFileSync(path.join(root, rel), "utf8");
+  } catch {
+    return null;
+  }
+  const next = body.endsWith("\n") ? body : `${body}\n`;
+  if (next.trim() === old.trim()) return null;
+  const oldLines = significant(old);
+  const newSet = new Set(significant(next));
+  const kept = oldLines.filter((l) => newSet.has(l)).length;
+  const oldText = old.endsWith("\n") ? old : `${old}\n`;
+  if (can.has("append_file") && old.trim() && next.startsWith(oldText)) {
+    const tail = next.slice(oldText.length);
+    return tail.trim() ? { name: "append_file", args: { path: rel, content: tail } } : null;
+  }
+  // New lines only, with no name the file already declares: a function added next to the others.
+  const declared = (s: string) =>
+    new Set(
+      [...s.matchAll(/\b(?:function|const|let|var|class|interface|type|enum|def)\s+([A-Za-z_]\w*)/g)].map(
+        (m) => m[1],
+      ),
+    );
+  const clash = [...declared(next)].some((n) => declared(old).has(n));
+  if (again && can.has("append_file") && kept === 0 && oldLines.length > 0 && !clash)
+    return { name: "append_file", args: { path: rel, content: `\n${next}` } };
+  // Pasted whole a second time and it still shares lines with the file: the model means this as the
+  // new file. Saved as one exact edit (the owner sees the diff before anything is applied).
+  if (can.has("edit_file") && ((kept >= 2 && oldLines.length - kept <= 1) || (again && kept >= 1)))
+    return { name: "edit_file", args: { path: rel, edits: [{ search: old, replace: next }] } };
+  return null;
 }
 
 /** Is `part` in `text`, ignoring how the whitespace is laid out? */

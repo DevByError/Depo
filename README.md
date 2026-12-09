@@ -86,7 +86,7 @@ Project settings (full access, tasks at once) are in the project's Overview.
 bun run check                          # lint + type-check + all unit tests
 cd packages\engine; bun test           # the engine tests alone (recommended on a slower PC)
 bun scripts/real-run.ts tasks          # REAL smoke test: real engine, your Ollama, a real tiny project
-bun scripts/real-run.ts lab            # compares agent versions 1.0 and 1.3 with your real model
+bun scripts/real-run.ts lab            # compares agent versions 1.0 and 1.4 with your real model
 ```
 
 `bun run check` runs the UI and engine suites at the same time; on a slow PC that load can make local-network tests fail, so run the engine tests alone for a true result. The real run needs Ollama running with a coder model (it uses `qwen2.5-coder:3b`; pass another name as the last argument). Browser end-to-end tests: `cd apps\desktop; bunx playwright install chromium; bun run test:e2e`.

@@ -170,6 +170,11 @@ export function runAgentLoop(p: LoopParams): Promise<LoopResult> {
 
 async function agentLoop(p: LoopParams): Promise<LoopResult> {
   const { history, emit, signal } = p;
+  // The owner's own words (the first user message): tools refuse removals the request never asked for.
+  if (p.ctx.request === undefined) {
+    const first = history.find((m) => m.role === "user");
+    if (first && typeof first.content === "string") p.ctx.request = first.content;
+  }
   const tools = toolDefinitions(p.toolNames, p.ctx.extraTools);
   const toolNames = tools.map((t) => t.name);
   const failures = new Map<string, number>();
@@ -204,6 +209,8 @@ async function agentLoop(p: LoopParams): Promise<LoopResult> {
   let madeUpResults = 0;
   // Replies in a row whose tool calls could not be read or named a tool that does not exist.
   let unreadable = 0;
+  /** Existing files the model pasted whole and was not allowed to overwrite (one nudge each). */
+  const pastedBefore = new Set<string>();
   let dumpCuts = 0;
   let finalDumps = 0;
   let loops = 0;
@@ -439,6 +446,13 @@ async function agentLoop(p: LoopParams): Promise<LoopResult> {
     }
     if (!repeated) loops = 0;
     res.text = withoutStrayResultTag(res.text);
+    // A small model echoes Depo's result ("<tool_response>…</tool_response>") and then writes a
+    // real change after it: drop the echo and keep the change instead of throwing the reply away.
+    if (inventsToolResult(res.text)) {
+      const cleaned = withoutInventedResults(res.text);
+      if (cleaned && cleaned !== res.text.trim() && /<search>|<replace>|^```[a-z]+\s*$/im.test(cleaned))
+        res.text = cleaned;
+    }
     // The reply as the model wrote it: kept in the history when its file blocks become calls.
     const written = res.text;
     let calls: ToolCall[] = res.toolCalls;
@@ -459,10 +473,16 @@ async function agentLoop(p: LoopParams): Promise<LoopResult> {
       // New files from labelled code: always for a model taught file blocks; for others only in a
       // reply Depo stopped for pasting code, or a code answer while nothing changed yet (as before).
       const newFiles = !!p.fileBlocks || dumped || (changed.size === 0 && isCodeDump(res.text));
-      const b = blockCalls(res.text, ctx.root, toolNames, { newFiles });
+      const b = blockCalls(res.text, ctx.root, toolNames, { newFiles, pastedBefore });
       unfinishedBlocks = b.unfinished;
       blockExisting = b.existing;
+      for (const f of b.existing) pastedBefore.add(f);
       if (b.calls.length) {
+        // Depo read these files itself to build the calls (a search text must match exactly).
+        for (const c of b.calls) {
+          const rel = (c.arguments as { path?: string } | null)?.path;
+          if (rel) ctx.readPaths?.add(rel.replace(/\\/g, "/"));
+        }
         calls = [...b.calls, ...calls];
         res.text = b.rest;
         fromBlocks = true;
@@ -662,7 +682,9 @@ async function agentLoop(p: LoopParams): Promise<LoopResult> {
         history.push({
           role: "user",
           content:
-            "You wrote a <tool_response> yourself. Only Depo writes tool results, after you call a tool. Call the tool you need (for example list_dir or read_file) and wait for its result, or give your final answer in your own words.",
+            p.fileBlocks && changed.size === 0
+              ? "You wrote a <tool_response> yourself. Only Depo writes tool results. You have already seen the files, so do not read them again: write your change now. To add a function or a test, give the file path, then the new code in a fenced block (it is added at the end of the file); to change existing lines use a SEARCH/REPLACE block."
+              : "You wrote a <tool_response> yourself. Only Depo writes tool results, after you call a tool. Call the tool you need (for example list_dir or read_file) and wait for its result, or give your final answer in your own words.",
         });
         continue;
       }

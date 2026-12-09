@@ -224,6 +224,12 @@ export class OllamaProvider implements ModelProvider {
               "invalid_output",
               `The model wrote a tool call Ollama could not read (${j.error}).`,
             );
+          // Ollama stops a model that loops on the same tokens: a bad reply to try again, not a crash.
+          if (/token repeat limit|repeat limit reached/i.test(j.error))
+            throw new ModelGatewayError(
+              "invalid_output",
+              `The model got stuck repeating itself and Ollama stopped it (${j.error}).`,
+            );
           throw new ModelGatewayError("http", `Ollama: ${j.error}`);
         }
         const thinking = j.message?.thinking;

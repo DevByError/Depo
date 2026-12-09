@@ -103,6 +103,14 @@ if (Number.isInteger(parentPid) && parentPid > 0) {
 }
 
 const { port: boundPort } = await engine.start();
+// The newer agent versions (1.1 to 1.4) are saved beside the built-in 1.0 so they can be compared
+// in Agent Lab right away. Nothing is promoted: 1.0 stays the one that runs. Repeating is harmless.
+try {
+  const added = engine.lab.installUpgrades();
+  if (added.created.length) engine.logger.info("agent versions installed", { count: added.created.length });
+} catch (err) {
+  engine.logger.warn("could not install the agent versions", { error: String(err) });
+}
 const ready: EngineReady = { port: boundPort, pid: process.pid, version: DEPO_VERSION };
 process.stdout.write(`${ENGINE_READY_PREFIX}${JSON.stringify(ready)}\n`);
 if (devMode) {

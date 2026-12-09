@@ -4,7 +4,7 @@
  * it took, and writes the numbers it measured to the engine log of a temporary data folder.
  *
  *   bun scripts/real-run.ts tasks [model]   two tasks on a small project (build, then an update)
- *   bun scripts/real-run.ts lab [model]     agent versions 1.0 against 1.3 on the Agent Lab checks
+ *   bun scripts/real-run.ts lab [model]     agent versions 1.0 against 1.4 on the Agent Lab checks
  *   bun scripts/real-run.ts tablegen        table steps written with and without the model
  *
  * The data folder and the project are removed at the end (set KEEP=1 to keep them).

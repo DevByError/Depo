@@ -97,7 +97,7 @@ export function ShowcasePanel() {
               onClick={() => upgrade.mutate()}
               disabled={upgrade.isPending}
               className="print:hidden"
-              title="Saves the newer versions (1.1 for every agent, 1.2 and 1.3 for the manager, back end, front end, tester and designer). Nothing changes until you promote one in Agent Lab."
+              title="Saves the newer versions (1.1, 1.2, 1.3 and 1.4 for every agent). Depo also does this when it starts. Nothing changes until you promote one in Agent Lab."
             >
               {upgrade.isPending ? "Installing..." : "Install the newer agent versions"}
             </Button>

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { builtinModules } from "node:module";
 import path from "node:path";
 import type { ToolDefinition } from "@depo/model-gateway";
 import { type JsonValue, newId, type SearchHit } from "@depo/shared";
@@ -65,6 +66,8 @@ export interface ToolContext {
    * was not read first is refused: small models otherwise guess the contents and break the file.
    */
   readPaths?: Set<string>;
+  /** The owner's request (set by the loop): a removal the request does not ask for is never allowed. */
+  request?: string;
   /** Tools added for this run only (MCP servers, skills). */
   extraTools?: AgentTool<z.ZodType>[];
   /** Team hooks: the blackboard and agent messages (set when an agent works in a team). */
@@ -304,13 +307,16 @@ export const TOOLS: AgentTool<z.ZodType>[] = [
     description:
       "Create a file or replace its whole content. Prefer edit_file for changes to existing files.",
     schema: z.object({ path: z.string().min(1), content: z.string() }),
-    async run(a, ctx) {
+    async run(raw, ctx) {
+      // A small model wraps the file in a code fence inside the JSON string: the fence is not code.
+      const a = { ...raw, content: unfenced(raw.content) };
       refuseFolderOrPlaceholder(ctx.root, a.path, a.content);
       refuseWrongPlace(ctx.root, a.path, a.content);
       mustHaveRead(ctx, a.path, "replacing");
       const before = currentText(ctx.root, a.path);
-      const r = writeFileTool(ctx.root, a.path, a.content);
+      const r = writeFileTool(ctx.root, a.path, dedentCommon(a.content));
       keepsNamesShort(ctx.root, r.path, before);
+      keepsDeclarations(ctx, r.path, before);
       const compiled = keepsCompiling(ctx.root, r.path, before);
       ctx.readPaths?.add(r.path);
       ctx.onFileChanged?.(r.path);
@@ -349,11 +355,20 @@ export const TOOLS: AgentTool<z.ZodType>[] = [
         a.path,
         a.edits.map((e) => ({
           search: stripLineNumbers(e.search),
-          replace: stripLineNumbers(e.replace, e.search),
+          replace: indentLike(stripLineNumbers(e.replace, e.search), stripLineNumbers(e.search)),
           ...(e.replace_all ? { replaceAll: true } : {}),
         })),
       );
       keepsNamesShort(ctx.root, r.path, before);
+      keepsDeclarations(
+        ctx,
+        r.path,
+        before,
+        a.edits
+          .map((e) => e.search)
+          .filter((s) => s.split("\n").length <= 2)
+          .join("\n"),
+      );
       const compiled = keepsCompiling(ctx.root, r.path, before);
       ctx.onFileChanged?.(r.path);
       emit(ctx, {
@@ -408,7 +423,7 @@ export const TOOLS: AgentTool<z.ZodType>[] = [
         );
       // New tables in a schema: the ones already there are left out, and integer foreign key
       // columns get the type of the column they reference (small models guess INT).
-      const { content, notes } = sqlAppend(ctx.root, a.path, a.content, ctx.step);
+      const { content, notes } = sqlAppend(ctx.root, a.path, dedentCommon(a.content), ctx.step);
       const before = currentText(ctx.root, a.path);
       const r = appendFileTool(ctx.root, a.path, content);
       const compiled = keepsCompiling(ctx.root, r.path, before);
@@ -839,6 +854,291 @@ export function refuseFolderOrPlaceholder(root: string, rel: string, content: st
 }
 
 /** A file's text now, or null when it does not exist (or cannot be read). */
+/** A replacement indented as a whole (by a list) while the old text is not: dedented to match. */
+function indentLike(replace: string, search: string): string {
+  const first = (s: string) => /^ */.exec(s.split("\n").find((l) => l.trim()) ?? "")?.[0].length ?? 0;
+  return first(search) === 0 ? dedentCommon(replace) : replace;
+}
+
+/** The text with the indentation every line shares removed (a model copied a list's indent). */
+export function dedentCommon(text: string): string {
+  const lines = text.split("\n");
+  const indents = lines.filter((l) => l.trim()).map((l) => /^ */.exec(l)?.[0].length ?? 0);
+  const min = indents.length ? Math.min(...indents) : 0;
+  if (min < 2) return text;
+  return lines.map((l) => (l.trim() ? l.slice(min) : l)).join("\n");
+}
+
+const DECLARED =
+  /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?|const|let|var|class|interface|type|enum|def)\s+([A-Za-z_$][\w$]*)/gm;
+const TEST_TITLE = /^\s*(?:test|it|describe)(?:\.\w+)?\(\s*(["'`])(.+?)\1/gm;
+const declaredNames = (text: string) =>
+  new Set([
+    ...[...text.matchAll(DECLARED)].map((m) => m[1] as string),
+    // A test or suite by its title: dropping `test("add")` from a test file loses a test.
+    ...[...text.matchAll(TEST_TITLE)].map((m) => `test "${m[2]}"`),
+  ]);
+
+const BUN_TEST_SRC = String.raw`(from\s*|import\s*)["'](?:vitest|@jest\/globals|@vitest\/[\w-]+)["']`;
+const BUN_TEST_LIBS = new RegExp(BUN_TEST_SRC);
+const BUN_TEST_LIBS_G = new RegExp(BUN_TEST_SRC, "g");
+
+/** A test file in a project whose test script is `bun test` (no vitest or jest installed). */
+export function usesBunTest(root: string, rel: string): boolean {
+  if (!/\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(rel)) return false;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as {
+      scripts?: Record<string, string>;
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+    if (deps.vitest || deps.jest || deps["@jest/globals"]) return false;
+    return /\bbun test\b/.test(pkg.scripts?.test ?? "");
+  } catch {
+    return false;
+  }
+}
+
+/** Names of `function name(...) … {` declarations that have a body (not `function name(...): T;`). */
+export function functionsWithBody(text: string): Set<string> {
+  return new Set(
+    [...text.matchAll(/\bfunction\*?\s+(\w+)\s*(?:<[^>\n]*>)?\s*\([^)]*\)[^;{\n]*\{/g)].map(
+      (m) => m[1] as string,
+    ),
+  );
+}
+
+/**
+ * `expect(divide(1, 0)).toThrow(...)` can never pass (the call throws before expect runs): in a
+ * test file the call is wrapped, `expect(() => divide(1, 0)).toThrow(...)`.
+ */
+export function wrapThrowingCalls(root: string, rel: string): void {
+  if (!/\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(rel)) return;
+  const text = currentText(root, rel);
+  if (text === null) return;
+  const out = text.replace(
+    /expect\(\s*((?!\s*\()[A-Za-z_$][\w$.]*\([^()\n]*\))\s*\)\s*\.(toThrow\w*)\(/g,
+    "expect(() => $1).$2(",
+  );
+  if (out !== text) fs.writeFileSync(resolveInside(root, rel).abs, out, "utf8");
+}
+
+/**
+ * The same top-level function written twice, letter for letter (a small model appends what is
+ * already there): the second copy is dropped. Different bodies are left for the model to sort out.
+ */
+export function dropDuplicateFunctions(root: string, rel: string): void {
+  if (!/\.[cm]?[jt]sx?$/i.test(rel)) return;
+  const text = currentText(root, rel);
+  if (text === null) return;
+  const seen = new Set<string>();
+  const out = text.replace(
+    /^(?:export\s+)?(?:async\s+)?function\*?\s+\w+[^\n]*\{\n[\s\S]*?\n\}[ \t]*(?:\n|$)\n?/gm,
+    (block) => {
+      const key = block.trim();
+      if (seen.has(key)) return "";
+      seen.add(key);
+      return block;
+    },
+  );
+  if (out !== text) fs.writeFileSync(resolveInside(root, rel).abs, out, "utf8");
+}
+
+/** Test titles that are a bare identifier (`test("multiply", …)`) whose body never calls it. */
+export function testsNotCalling(text: string, rel: string, root: string): string[] {
+  if (!/\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(rel)) return [];
+  // Only names the imported module really exports (a title like "d" or "works" is just a title).
+  const exported = new Set<string>();
+  for (const im of text.matchAll(/from\s*(["'])(\.{1,2}\/[^"']+)\1/g)) {
+    const base = path.posix.join(path.posix.dirname(rel.replace(/\\/g, "/")), im[2] ?? "");
+    for (const c of [base, ...[".ts", ".tsx", ".js", ".mts", ".mjs"].map((e) => base + e)]) {
+      const mod = currentText(root, c);
+      if (mod === null) continue;
+      for (const x of mod.matchAll(/export\s+(?:async\s+)?(?:function\*?|const|let|class)\s+(\w+)/g))
+        exported.add(x[1] as string);
+      break;
+    }
+  }
+  if (!exported.size) return [];
+  const starts = [...text.matchAll(/(?:^|\n)\s*(?:test|it)\(\s*(["'`])([A-Za-z_]\w*)\1/g)];
+  const out: string[] = [];
+  starts.forEach((m, i) => {
+    const name = m[2] as string;
+    const body = text.slice((m.index ?? 0) + m[0].length, starts[i + 1]?.index ?? text.length);
+    if (exported.has(name) && !new RegExp(`(?<![\\w$])${name}\\s*\\(`).test(body)) out.push(name);
+  });
+  return out;
+}
+
+/**
+ * A file that calls a function its own relative import exports but does not list (a test that
+ * imports `add` and then calls `divide`): the name is added to that import. Only names the module
+ * really exports, only a `import { … } from "./x"` line, only when the file does not declare it.
+ */
+export function completeImports(root: string, rel: string): void {
+  if (!/\.[cm]?[jt]sx?$/i.test(rel)) return;
+  const text = currentText(root, rel);
+  if (text === null) return;
+  const re = /import\s*\{([^}]*)\}\s*from\s*(["'])(\.{1,2}\/[^"']+)\2/g;
+  let out = text;
+  for (const m of text.matchAll(re)) {
+    const listed = (m[1] ?? "")
+      .split(",")
+      .map((s) => s.trim().split(/\s+as\s+/)[0] ?? "")
+      .filter(Boolean);
+    const base = path.posix.join(path.posix.dirname(rel.replace(/\\/g, "/")), m[3] ?? "");
+    const candidates = [base, ...[".ts", ".tsx", ".js", ".mts", ".mjs"].map((e) => base + e)];
+    const file = candidates.find((c) => {
+      try {
+        return fs.statSync(path.join(root, c)).isFile();
+      } catch {
+        return false;
+      }
+    });
+    if (!file) continue;
+    const mod = currentText(root, file) ?? "";
+    const exported = [...mod.matchAll(/export\s+(?:async\s+)?(?:function\*?|const|let|class)\s+(\w+)/g)].map(
+      (x) => x[1] as string,
+    );
+    const body = text.replace(re, "");
+    const missing = exported.filter(
+      (n) =>
+        !listed.includes(n) &&
+        new RegExp(`(?<![\\w.$])${n}\\s*\\(`).test(body) &&
+        !new RegExp(`\\b(?:function\\*?|const|let|var|class)\\s+${n}\\b`).test(body) &&
+        !new RegExp(`\\bimport\\b[^;\\n]*\\b${n}\\b`).test(body),
+    );
+    if (!missing.length) continue;
+    out = out.replace(m[0], m[0].replace(m[1] ?? "", ` ${[...listed, ...missing].join(", ")} `));
+  }
+  if (out !== text) fs.writeFileSync(resolveInside(root, rel).abs, out, "utf8");
+}
+
+/** Packages a file imports that the project does not have (not in package.json, not installed). */
+export function unknownPackages(root: string, rel: string, text: string): string[] {
+  if (!/\.[cm]?[jt]sx?$/i.test(rel)) return [];
+  const deps = new Set<string>();
+  let dir = path.dirname(path.join(root, rel));
+  const top = path.resolve(root);
+  for (let i = 0; i < 8; i++) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")) as Record<
+        string,
+        unknown
+      >;
+      for (const k of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"])
+        for (const n of Object.keys((pkg[k] as Record<string, string> | undefined) ?? {})) deps.add(n);
+      if (typeof pkg.name === "string") deps.add(pkg.name);
+    } catch {
+      // no package.json here
+    }
+    if (path.resolve(dir) === top) break;
+    dir = path.dirname(dir);
+  }
+  const bad = new Set<string>();
+  for (const m of text.matchAll(
+    /(?:^|\n)\s*(?:import\b[^'"\n]*?from\s*|import\s*|export\b[^'"\n]*?from\s*)["']([^"']+)["']/g,
+  )) {
+    const spec = m[1] ?? "";
+    if (/^(\.|\/|#|~|@\/|node:|bun:|file:|https?:)/.test(spec) || spec === "bun") continue;
+    const pkgName = spec.startsWith("@")
+      ? spec.split("/").slice(0, 2).join("/")
+      : (spec.split("/")[0] ?? spec);
+    if (builtinModules.includes(pkgName) || deps.has(pkgName)) continue;
+    if (fs.existsSync(path.join(root, "node_modules", pkgName))) continue;
+    bad.add(pkgName);
+  }
+  return [...bad];
+}
+
+const REMOVAL_WORDS =
+  /\b(remov\w*|delet\w*|replac\w*|renam\w*|drop\w*|rewrit\w*|refactor\w*|clean\w*|get rid|discard\w*|swap\w*|instead)\b/i;
+
+const lostWarned = new WeakMap<object, Map<string, string>>();
+
+/**
+ * A write or edit that takes the names the file declared (a function, a class) out of it: a small
+ * model rewrites a file with only the new part. The first time the file is put back and the model
+ * told which names would be lost; the same change made again goes through (a real removal).
+ */
+function keepsDeclarations(
+  ctx: ToolContext,
+  rel: string,
+  before: string | null,
+  /** Short search texts of an edit: a name declared there is meant to change (a rename). */
+  targeted = "",
+): void {
+  if (!/\.(?:[cm]?[jt]sx?|py)$/i.test(rel)) return;
+  const after = currentText(ctx.root, rel);
+  if (after === null) return;
+  const seen = lostWarned.get(ctx) ?? new Map<string, string>();
+  lostWarned.set(ctx, seen);
+  const restore = () => {
+    const { abs } = resolveInside(ctx.root, rel);
+    if (before === null) fs.rmSync(abs, { force: true });
+    else fs.writeFileSync(abs, before, "utf8");
+  };
+  // A test file for a project that runs `bun test` importing vitest or jest: the runner is bun's,
+  // so the import is put right instead of sending the small model round again.
+  if (usesBunTest(ctx.root, rel) && BUN_TEST_LIBS.test(currentText(ctx.root, rel) ?? "")) {
+    const { abs } = resolveInside(ctx.root, rel);
+    fs.writeFileSync(
+      abs,
+      (currentText(ctx.root, rel) ?? "").replace(BUN_TEST_LIBS_G, '$1"bun:test"'),
+      "utf8",
+    );
+  }
+  completeImports(ctx.root, rel);
+  dropDuplicateFunctions(ctx.root, rel);
+  wrapThrowingCalls(ctx.root, rel);
+  // A test titled with a function's name that never calls it (the old test renamed).
+  const wrongTests = testsNotCalling(currentText(ctx.root, rel) ?? "", rel, ctx.root);
+  if (wrongTests.length && seen.get(`calls:${rel}`) !== wrongTests.join(",")) {
+    seen.set(`calls:${rel}`, wrongTests.join(","));
+    if (before === null) fs.rmSync(resolveInside(ctx.root, rel).abs, { force: true });
+    else fs.writeFileSync(resolveInside(ctx.root, rel).abs, before, "utf8");
+    throw new ToolError(
+      `Nothing was changed: in ${rel} the test "${wrongTests[0]}" never calls ${wrongTests[0]}(...), so it does not test it. Write the test body so it calls ${wrongTests[0]} and checks its result, and keep the other tests as they are.`,
+    );
+  }
+  // Packages the project does not have: a small model invents a test library or a framework.
+  const known = new Set(before === null ? [] : unknownPackages(ctx.root, rel, before));
+  const invented = before === null ? [] : unknownPackages(ctx.root, rel, after).filter((n) => !known.has(n));
+  if (invented.length && seen.get(`imports:${rel}`) !== invented.join(",")) {
+    seen.set(`imports:${rel}`, invented.join(","));
+    restore();
+    const them = invented.length === 1 ? "it" : "them";
+    throw new ToolError(
+      `Nothing was changed: ${rel} imports ${invented.join(", ")}, which this project does not have (it is not in package.json and not installed). Use what the project already uses (look at the other files and tests for their imports; tests for bun use "bun:test"). If you do need ${them}, add ${them} to package.json and make the same change again.`,
+    );
+  }
+  if (before === null) return;
+  const had = declaredNames(after);
+  const meant = declaredNames(targeted);
+  const bodiesAfter = functionsWithBody(after);
+  const lost = [
+    ...new Set([
+      ...[...declaredNames(before)].filter((n) => !had.has(n) && !meant.has(n)),
+      // A function that kept its name but lost its body (turned into a bare signature).
+      ...[...functionsWithBody(before)].filter((n) => !bodiesAfter.has(n) && !meant.has(n)),
+    ]),
+  ].sort();
+  if (!lost.length) return;
+  const removalAsked = ctx.request === undefined || REMOVAL_WORDS.test(ctx.request);
+  if (seen.get(rel) === lost.join(",") && removalAsked) return;
+  seen.set(rel, lost.join(","));
+  restore();
+  if (!removalAsked)
+    throw new ToolError(
+      `Nothing was changed: this would remove ${lost.join(", ")} from ${rel}, and the request does not ask to remove anything. Keep ${lost.length === 1 ? "it" : "them"}: add your code next to the old code (append_file, or an edit that leaves it in place).`,
+    );
+  const them = lost.length === 1 ? "it" : "them";
+  throw new ToolError(
+    `Nothing was changed: this would remove ${lost.join(", ")} from ${rel}. Keep ${them}: add your code next to the old code (append_file, or an edit that leaves it in place). If you do mean to remove ${them}, make the same change again.`,
+  );
+}
+
 function currentText(root: string, rel: string): string | null {
   try {
     const { abs } = resolveInside(root, rel);
@@ -1100,6 +1400,15 @@ function repeatedRead(ctx: ToolContext, key: string, text: string): string | nul
   if (prev && prev.hash === hash && log.n - prev.at <= 3)
     return `${key.split(":")[0]} has not changed since you read it ${log.n - prev.at} read(s) ago. Its text is in the conversation above; use it.`;
   return null;
+}
+
+/** The text of a file written inside one code fence (```ts ... ```): the fence lines removed. */
+export function unfenced(content: string): string {
+  const m = /^\s*(```+|~~~+)[\w+#-]*[ \t]*\n([\s\S]*?)\n?[ \t]*\1[ \t]*\n?\s*$/.exec(content);
+  if (!m) return content;
+  const body = m[2] ?? "";
+  // Only when the fence is the whole content (not a Markdown file with code samples in it).
+  return /(^|\n)(```|~~~)/.test(body) ? content : `${body}\n`;
 }
 
 function mustHaveRead(ctx: ToolContext, rel: string, what: string): void {

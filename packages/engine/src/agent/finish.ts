@@ -177,7 +177,16 @@ export async function runFinishLine(
   // 1. Packages: every part of the app that still needs its packages installed.
   let detection = await deps.previews.detect(projectId, taskId);
   let recipe: RunRecipe | undefined = detection.recipes[detection.suggested];
-  if (!recipe) return { problems, running: [], notes, blocked };
+  if (!recipe) {
+    // Nothing to start (a library, a script): the project's own tests still decide if it works.
+    for (const t of testCommands(ctx.root, [{ cwd: "" }])) {
+      if (signal.aborted) break;
+      const r = await run(t.command, t.cwd, 600);
+      if (r.ok) notes.push(`Tests pass (\`${t.command}\`).`);
+      else problems.push(`The tests fail (\`${t.command}\`):\n${tail(r.content, 20)}`);
+    }
+    return { problems, running: [], notes, blocked };
+  }
   const parts = (r: RunRecipe) => (r.kind === "both" ? (r.parts ?? []) : [r]);
   const installs = new Map<string, string>();
   for (const p of parts(recipe)) if (p.missing) installs.set(p.missing.cwd, p.missing.install);

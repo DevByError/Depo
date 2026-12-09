@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import path from "node:path";
+import { UPGRADES } from "../src/agents/upgrades";
 import { createEngine, type Engine } from "../src/engine";
 import { buildShowcase } from "../src/showcase";
 import { describeError } from "../src/util/errors";
@@ -22,12 +23,22 @@ describe("agent version 1.1 and the showcase", () => {
     engine = e;
     await e.start();
     const first = e.lab.installUpgrades();
-    // 15 agents get 1.1; the five focus roles also get 1.2 and 1.3.
-    expect(first.created).toHaveLength(15 + 5 * 2);
+    // All 15 agents get 1.1, 1.2, 1.3 and 1.4.
+    expect(first.created).toHaveLength(15 * 4);
     expect(e.lab.installUpgrades().created).toHaveLength(0);
-    for (const id of ["manager", "backend", "frontend", "testing", "ui-ux-design"] as const)
-      expect(e.lab.versions(id).map((v) => v.version)).toEqual(["1.0.0", "1.1.0", "1.2.0", "1.3.0"]);
-    expect(e.lab.versions("security").map((v) => v.version)).toEqual(["1.0.0", "1.1.0"]);
+    const ids = Object.keys(UPGRADES) as (keyof typeof UPGRADES)[];
+    expect(ids).toHaveLength(15);
+    for (const id of ids) {
+      const list = e.lab.versions(id);
+      expect(list.map((v) => v.version)).toEqual(["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"]);
+      // The newest prompt holds every rule and is not cut off by the length limit.
+      const last = list[4]?.manifest.prompt ?? "";
+      expect(last).toContain("Version 1.1 working rules");
+      expect(last).toContain("Version 1.2 project memory");
+      expect(last).toContain("Version 1.3");
+      expect(last).toContain("Version 1.4 verify and hand off");
+      expect(last.length).toBeLessThan(12_000);
+    }
     const backend = e.lab.versions("backend");
     expect(backend.find((v) => v.active)?.version).toBe("1.0.0");
     expect(backend[1]?.manifest.prompt).toContain("Version 1.1 working rules");
@@ -35,11 +46,13 @@ describe("agent version 1.1 and the showcase", () => {
     expect(backend[3]?.manifest.prompt).toContain("Version 1.1 working rules");
     expect(backend[3]?.manifest.prompt).toContain("Version 1.2 project memory");
     expect(backend[3]?.manifest.prompt).toContain("Version 1.3 backend checklist");
+    expect(backend[3]?.manifest.prompt).not.toContain("Version 1.4");
     expect(backend[2]?.manifest.prompt).not.toContain("Version 1.3");
     expect(e.lab.versions("manager")[3]?.manifest.prompt).toContain("manager checklist");
+    expect(e.lab.versions("security")[3]?.manifest.prompt).toContain("security checklist");
     const s = buildShowcase(e.lab, { playbooks: 3 });
     expect(s.totals.agents).toBe(15);
-    expect(s.agents.find((a) => a.id === "backend")?.versions).toHaveLength(4);
+    expect(s.agents.find((a) => a.id === "backend")?.versions).toHaveLength(5);
     expect(s.features.length).toBeGreaterThan(8);
   });
 });
