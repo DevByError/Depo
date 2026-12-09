@@ -85,7 +85,7 @@ export const SCANNERS: ScannerInfo[] = [
     kind: "load",
     purpose: "Load tests an HTTP service",
     exe: "k6",
-    install: "winget install k6.k6",
+    install: "winget install GrafanaLabs.k6",
   },
   {
     id: "lighthouse",
