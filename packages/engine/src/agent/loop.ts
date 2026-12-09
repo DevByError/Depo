@@ -57,6 +57,11 @@ const MAX_DUMP_CUTS = 3;
 const MAX_UNREADABLE = 4;
 const STEP_UP_AT = 3;
 const STEP_UP_TRIES = 2;
+/** No-progress steps (only re-reads or refused/no-op writes) Depo refunds before the budget bites. */
+const MAX_WASTED_STEPS = 12;
+/** Pushed when a whole step made no progress, to turn a reading loop back toward writing. */
+const WASTE_NUDGE =
+  "Note from Depo: that step changed nothing — you only re-read files you already have or made a write Depo refused. Stop reading. Use what is already above and make your change now with write_file, edit_file or append_file, or give your final answer.";
 /** Sampling after an unreadable reply: careful, so the next call comes out well formed. */
 const CAREFUL_TEMPERATURE = 0.2;
 /** Times the model is asked to go on with parts of the request that are missing. */
@@ -196,6 +201,12 @@ async function agentLoop(p: LoopParams): Promise<LoopResult> {
   let lastReport = p.fixing ? reportSummary(p.fixing.report) : "";
   let callsSinceReport = 0;
   let maxSteps = p.maxSteps;
+  // Steps that made no progress (only re-reads of unchanged files, or refused/no-op writes) are not
+  // charged against the budget, up to this many, so a model that loops on reads cannot starve its
+  // own step before it ever writes. Past the cap the budget depletes normally and the step ends.
+  let wastedSteps = 0;
+  // Consecutive no-progress steps: one on its own is normal and charged; only a sustained loop is refunded.
+  let noProgressStreak = 0;
   let idleReports = 0;
   let emptyAnswers = 0;
   let doneNudges = 0;
@@ -818,6 +829,9 @@ async function agentLoop(p: LoopParams): Promise<LoopResult> {
     }
     const blockOut: { call: ToolCall; content: string; isError: boolean }[] = [];
     let ran = 0;
+    // A step makes progress if it changes a file or runs a call that is not a redundant look.
+    const changedBefore = changed.size;
+    let progressed = false;
     for (const call of calls) {
       if (signal.aborted) break;
       p.lessons?.onCall(call.name, (call.arguments ?? {}) as Record<string, unknown>);
@@ -855,16 +869,21 @@ async function agentLoop(p: LoopParams): Promise<LoopResult> {
         content = `Your append_file call had no path, so Depo used ${guessed}. Always give the path.\n${content}`;
       const madeUp = renamed[call.id];
       if (madeUp) content = `${aliasNote(madeUp, call.name)}\n${content}`;
+      let redundantLook = false;
       if (!LOOKS.has(call.name)) {
         if (!again) looks.clear();
       } else if (!result.isError) {
         const key = `${call.name}:${call.rawArguments || JSON.stringify(call.arguments ?? null)}`;
         const n = (looks.get(key) ?? 0) + 1;
         looks.set(key, n);
+        // A repeated look, or one of an unchanged file, taught the model nothing new.
+        redundantLook = n > 1 || content.includes("has not changed since you read it");
         if (n === 2) content += `\n\n${SAME_LOOK}`;
         else if (n > 2)
           content = `You made this exact call ${n} times and nothing changed since; the result is the same as before. ${SAME_LOOK}`;
       }
+      // A successful call that is not a redundant look is real progress (a write, a command, a new read).
+      if (!result.isError && !again && !redundantLook) progressed = true;
       if (result.isError) {
         const key = `${call.name}:${call.rawArguments}`;
         const n = (failures.get(key) ?? 0) + 1;
@@ -901,6 +920,17 @@ async function agentLoop(p: LoopParams): Promise<LoopResult> {
       stepUpFor = null;
     }
     if (ran > 0 && !keepsGoing) temperature = p.temperature;
+    // The whole step made no progress (only re-reads or refused/no-op writes). One such step on its
+    // own is normal and still counts; but once they come in a row the model is in a reading loop, so
+    // Depo stops charging them (up to a cap) — a loop can no longer starve the step before it writes.
+    const madeProgress = progressed || changed.size > changedBefore;
+    if (madeProgress || calls.length === 0) noProgressStreak = 0;
+    else noProgressStreak++;
+    const refunded = noProgressStreak >= 2 && wastedSteps < MAX_WASTED_STEPS;
+    if (refunded) {
+      wastedSteps++;
+      steps = Math.max(0, steps - 1);
+    }
     if (dumpNote) history.push({ role: "user", content: dumpNote });
     else if (repeated)
       history.push({
@@ -914,6 +944,7 @@ async function agentLoop(p: LoopParams): Promise<LoopResult> {
         content:
           "Depo stopped your last reply after your tool call: you went on to write its result and the next steps yourself. The real result is above. Make one tool call at a time, then wait for its result.",
       });
+    else if (refunded) history.push({ role: "user", content: WASTE_NUDGE });
   }
 
   return {

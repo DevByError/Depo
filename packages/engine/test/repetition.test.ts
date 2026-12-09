@@ -244,6 +244,49 @@ describe("the agent loop stops a reply that repeats itself", () => {
     expect(events.some((e) => e.text.includes("Depo skipped it"))).toBe(true);
   });
 
+  test("a reading loop does not starve the step budget: re-reads and refused writes are refunded", async () => {
+    // What ornith-1.5:9b did on the dashboard step: re-read the same file many times and tried a
+    // "placeholder" write, which used to burn the whole budget so the step never wrote anything.
+    const read = '{"name": "read_file", "arguments": {"path": "a.txt"}}';
+    const placeholder = '{"name": "write_file", "arguments": {"path": "c.txt", "content": "placeholder"}}';
+    const realWrite =
+      '{"name": "write_file", "arguments": {"path": "c.txt", "content": "the real dashboard\\n"}}';
+    const { params, history, root } = setup([
+      answer(read),
+      answer(read),
+      answer(read),
+      answer(read),
+      answer(read),
+      answer(read),
+      answer(read),
+      answer(placeholder),
+      answer(realWrite),
+      answer("Done."),
+    ]);
+    params.toolNames = ["read_file", "write_file"];
+    params.maxSteps = 7; // fewer than the re-reads: without the refund the step would run out first
+    const res = await runAgentLoop(params);
+    expect(res.finalText).toBe("Done.");
+    expect(res.hitLimit).toBe(false);
+    // The productive write happened, and only the real reads/writes were charged, not the re-reads.
+    expect(fs.readFileSync(path.join(root, "c.txt"), "utf8")).toBe("the real dashboard\n");
+    expect(res.steps).toBeLessThanOrEqual(4);
+    expect(history.some((m) => m.role === "user" && m.content.includes("that step changed nothing"))).toBe(
+      true,
+    );
+  });
+
+  test("a wasted step is capped, so an agent that only ever re-reads still stops", async () => {
+    const read = '{"name": "read_file", "arguments": {"path": "a.txt"}}';
+    const { params } = setup([answer(read)]); // the same re-read forever
+    params.toolNames = ["read_file"];
+    params.maxSteps = 5;
+    const res = await runAgentLoop(params);
+    // The refund is bounded, so the loop ends instead of reading for ever.
+    expect(res.hitLimit).toBe(true);
+    expect(res.finalText).toBe("");
+  });
+
   test("a change in between makes the same read new again", async () => {
     const read = '{"name": "read_file", "arguments": {"path": "a.txt"}}';
     const edit =
