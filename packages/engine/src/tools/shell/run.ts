@@ -86,9 +86,124 @@ function withBun(env: Record<string, string>): Record<string, string> {
   return { ...env, [key]: [dir, ...parts].filter(Boolean).join(sep) };
 }
 
+/** Is this the Microsoft Store "App execution alias" for Python? (it prints "Python was not found"). */
+export function isStorePythonAlias(exe: string): boolean {
+  return /[\\/]WindowsApps[\\/]/i.test(exe);
+}
+
+/**
+ * The `python.exe` a Windows PATH resolves to, or null when there is none. Used to tell whether
+ * bare `python` would hit the Store alias stub rather than a real interpreter.
+ */
+export function pythonOnPath(pathStr: string): string | null {
+  for (const d of pathStr.split(";").filter(Boolean)) {
+    try {
+      // Directory listing, not statSync: the Store alias is a reparse point that stat skips, but
+      // it is listed here (and resolved) just as cmd.exe resolves `python` from this PATH.
+      const names = fs.readdirSync(d);
+      if (names.includes("python.exe") || names.includes("python3.exe")) return path.join(d, "python.exe");
+    } catch {
+      // not a readable directory
+    }
+  }
+  return null;
+}
+
+/**
+ * Put `dirs` first on a PATH string, moving any that are already present (they may sit behind the
+ * Store alias) ahead of everything else. Blanks are dropped; order of `dirs` is kept.
+ */
+export function prependPath(pathStr: string, dirs: string[], sep = ";"): string {
+  const add = dirs.filter(Boolean);
+  if (!add.length) return pathStr;
+  const set = new Set(add);
+  const rest = pathStr.split(sep).filter((p) => p && !set.has(p));
+  return [...add, ...rest].join(sep);
+}
+
+let realPythonDirs: string[] | null | undefined;
+
+/** A real interpreter dir (and its Scripts) from a python.exe path that is not the Store alias. */
+function pythonDirsFromExe(exe: string): string[] | null {
+  try {
+    if (!exe || isStorePythonAlias(exe) || !fs.statSync(exe).isFile()) return null;
+  } catch {
+    return null;
+  }
+  const dir = path.dirname(exe);
+  const scripts = path.join(dir, "Scripts");
+  return fs.existsSync(scripts) ? [dir, scripts] : [dir];
+}
+
+/**
+ * On Windows, bare `python` on PATH is often the Microsoft Store alias stub, which does not run
+ * code. When that is so, find the real CPython: first through the `py` launcher (not aliased by
+ * the Store), then in the usual install locations. Returns the dir(s) to put first on a child
+ * process's PATH so `python`, `pip` and `python -m pytest` reach the real interpreter. Cached for
+ * the session. We never change the user's own PATH — only the environment of commands Depo runs.
+ */
+export function realPythonDirsForEnv(): string[] {
+  if (realPythonDirs !== undefined) return realPythonDirs ?? [];
+  realPythonDirs = null;
+  if (process.platform !== "win32") return [];
+  try {
+    const r = Bun.spawnSync(["py", "-3", "-c", "import sys;print(sys.executable)"]);
+    if (r.exitCode === 0) {
+      const exe = (r.stdout.toString().trim().split(/\r?\n/).pop() ?? "").trim();
+      const dirs = pythonDirsFromExe(exe);
+      if (dirs) {
+        realPythonDirs = dirs;
+        return dirs;
+      }
+    }
+  } catch {
+    // no py launcher
+  }
+  const roots = [
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "Programs", "Python") : "",
+    process.env.ProgramFiles ?? "",
+    process.env["ProgramFiles(x86)"] ?? "",
+    "C:\\",
+  ].filter(Boolean);
+  const exes: string[] = [];
+  for (const root of roots) {
+    try {
+      for (const e of fs.readdirSync(root, { withFileTypes: true }))
+        if (e.isDirectory() && /^Python3\d+$/i.test(e.name)) exes.push(path.join(root, e.name, "python.exe"));
+    } catch {
+      // skip
+    }
+  }
+  exes.sort().reverse(); // newest version first (Python312 before Python311)
+  for (const exe of exes) {
+    const dirs = pythonDirsFromExe(exe);
+    if (dirs) {
+      realPythonDirs = dirs;
+      return dirs;
+    }
+  }
+  return [];
+}
+
+/**
+ * When the `python` a Windows PATH resolves to is the Store alias stub (or there is none), put the
+ * real interpreter's dir first — only in this child environment, never the user's own PATH. A PC
+ * where a real Python is already ahead of the alias is left untouched.
+ */
+function withPython(env: Record<string, string>): Record<string, string> {
+  if (process.platform !== "win32") return env;
+  const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+  const current = env[key] ?? "";
+  const resolved = pythonOnPath(current);
+  if (resolved && !isStorePythonAlias(resolved)) return env; // a real python already wins
+  const dirs = realPythonDirsForEnv();
+  if (!dirs.length) return env;
+  return { ...env, [key]: prependPath(current, dirs) };
+}
+
 export function commandEnv(extra: Record<string, string> = {}): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(withBun(process.env as Record<string, string>)))
+  for (const [k, v] of Object.entries(withPython(withBun(process.env as Record<string, string>))))
     if (v !== undefined && !HIDDEN_ENV.test(k)) env[k] = v;
   return {
     ...env,
