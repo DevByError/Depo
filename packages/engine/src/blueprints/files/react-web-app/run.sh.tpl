@@ -3,10 +3,12 @@
 set -eu
 cd "$(dirname "$0")"
 
-if command -v npm >/dev/null 2>&1; then PM=npm
-elif command -v bun >/dev/null 2>&1; then PM=bun
+# Prefer Bun: it installs the bundler's platform binary reliably, where npm's optional-dependency
+# bug can leave it out ("Cannot find native binding").
+if command -v bun >/dev/null 2>&1; then PM=bun
+elif command -v npm >/dev/null 2>&1; then PM=npm
 else
-  echo "Node.js 20 or newer is needed: https://nodejs.org/" >&2
+  echo "Bun (https://bun.sh/) or Node.js 20+ (https://nodejs.org/) is needed." >&2
   exit 1
 fi
 

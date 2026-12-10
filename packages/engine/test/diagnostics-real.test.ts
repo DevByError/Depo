@@ -25,6 +25,19 @@ const has = (exe: string) => {
   return !!p && !/[\\/]WindowsApps[\\/]/i.test(p);
 };
 const PYTHON = process.platform === "win32" ? "python" : "python3";
+// On Windows, `python` on PATH is often the Microsoft Store "App execution alias" stub, which
+// prints "Python was not found" and exits non-zero. whichSync finds it, but it cannot actually
+// run code, so a diagnostics run against it finds nothing. Only run the python cases when a real
+// interpreter answers.
+const pythonRuns = (() => {
+  if (!has(PYTHON)) return false;
+  try {
+    const r = Bun.spawnSync([PYTHON, "-c", "print('depo-ok')"]);
+    return r.exitCode === 0 && r.stdout.toString().includes("depo-ok");
+  } catch {
+    return false;
+  }
+})();
 
 async function check(files: Record<string, string>) {
   const t = tempDir("depo diag real");
@@ -60,7 +73,7 @@ test.skipIf(!has("ruff"))(
   60_000,
 );
 
-test.skipIf(!has(PYTHON))(
+test.skipIf(!pythonRuns)(
   "compileall finds a syntax error without writing __pycache__ into the project",
   async () => {
     const t = tempDir("depo diag py");

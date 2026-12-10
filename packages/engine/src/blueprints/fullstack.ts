@@ -16,7 +16,7 @@ export const FULLSTACK_GUIDE = [
   "API: routes in api/app/api/routes, schemas in api/app/schemas, rules in api/app/services, SQL in api/app/repositories, migrations in api/app/db/migrations.py, tests in api/tests; permissions in POLICY (api/app/core/security.py), routes guarded by Depends(require('<names>:<action>')).",
   "Web: web/src/features/<name>/ (api.ts, screens, tests), routes in web/src/App.tsx, UI pieces in web/src/components/ui.",
   "New feature (copy projects): migration step, schema, repository, service, routes, router included in api/app/main.py, API tests; then web api.ts with the same field names, list, detail and form screens, routes, a list test.",
-  "Install: python -m pip install -r api/requirements-dev.txt and npm --prefix web install. Test: python -m pytest -q api, npm --prefix web run typecheck, npm --prefix web test.",
+  "Install: python -m pip install -r api/requirements-dev.txt, and in web/ run bun install. Test: python -m pytest -q api, then in web/ run bun run typecheck and bun run test.",
   "Never remove sign-in, role checks, the error format or tests.",
 ].join("\n");
 
@@ -34,7 +34,7 @@ export const FULLSTACK: Blueprint = {
     "A root README that explains how a feature goes end to end",
   ],
   runCommand: "run.cmd (Windows) or ./run.sh (macOS and Linux)",
-  testCommand: "python -m pytest -q api && npm --prefix web test",
+  testCommand: "python -m pytest -q api, then bun run test in web/",
   ports: [8000, 5173],
   extendGuide: FULLSTACK_GUIDE,
   keywords: [

@@ -58,6 +58,35 @@ describe("fix rounds go on while fixing gets somewhere", () => {
     expect(summary).toContain("Still not working:");
     expect(summary).toContain('Send "go on" to keep fixing');
   });
+
+  test("the run report leads with the verdict, not the green parts, when something is broken (T22)", () => {
+    const summary = finishSummary({
+      problems: [MIGRATE(40)],
+      running: [{ label: "App", url: "http://127.0.0.1:3000/", role: "app" }],
+      notes: ["Tests pass (`bun run test`).", "Installed the packages."],
+      blocked: [],
+    });
+    const body = summary.split("\n").slice(1); // drop the report heading
+    expect(body[0]).toContain("Not ready:");
+    expect(body[0]).toContain("1 thing still needs fixing");
+    // The "Not ready" verdict and the problems come before the running/passing lines.
+    const verdictAt = body.findIndex((l) => l.includes("Not ready:"));
+    const runningAt = body.findIndex((l) => l.startsWith("Running now:"));
+    const passAt = body.findIndex((l) => l.includes("Tests pass"));
+    expect(verdictAt).toBeLessThan(runningAt);
+    expect(verdictAt).toBeLessThan(passAt);
+  });
+
+  test("a clean run still leads with what is running (T22)", () => {
+    const summary = finishSummary({
+      problems: [],
+      running: [{ label: "App", url: "http://127.0.0.1:3000/", role: "app" }],
+      notes: ["Tests pass (`bun run test`)."],
+      blocked: [],
+    });
+    expect(summary.split("\n")[1]).toContain("Running now:");
+    expect(summary).not.toContain("Not ready:");
+  });
 });
 
 let cleanup: (() => void) | null = null;

@@ -26,7 +26,7 @@ To call an API on another address in production, set `VITE_API_URL` when you bui
 
 ## Requirements
 
-Node.js 20 or newer (npm comes with it). Bun works too.
+[Bun](https://bun.sh/) (recommended), or Node.js 20 or newer (npm comes with it).
 
 ## Run it
 
@@ -35,7 +35,7 @@ Node.js 20 or newer (npm comes with it). Bun works too.
 | `run.cmd` or `powershell -ExecutionPolicy Bypass -File run.ps1` | `./run.sh` |
 
 The first run installs the packages, then the app opens on http://127.0.0.1:5173.
-By hand: `npm install`, then `npm run dev`.
+By hand: `bun install`, then `bun run dev` (or `npm install` / `npm run dev`).
 
 ## Test it
 
@@ -43,7 +43,7 @@ By hand: `npm install`, then `npm run dev`.
 | --- | --- |
 | `run.cmd test` | `./run.sh test` |
 
-By hand: `npm run typecheck` and `npm test`. `npm run build` makes the production files in `dist/`.
+By hand: `bun run typecheck` and `bun run test`. `bun run build` makes the production files in `dist/`.
 
 ## Folder layout
 
@@ -64,4 +64,4 @@ src/
 1. Copy `src/features/projects/api.ts` and change the types and paths to the new endpoints.
 2. Copy the list, detail and form screens; keep the loading, empty and error states.
 3. Add the routes in `src/App.tsx` and a link in `components/layout/AppLayout.tsx`.
-4. Copy `ProjectsPage.test.tsx` for the new list. Run `npm run typecheck` and `npm test`.
+4. Copy `ProjectsPage.test.tsx` for the new list. Run `bun run typecheck` and `bun run test`.

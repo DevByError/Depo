@@ -152,3 +152,20 @@ test("a root file the request names, a config file, or a project with code at th
       .isError,
   ).toBe(false);
 });
+
+test("a bare component at the root of an fe/+be/ project is refused and pointed at fe/ (T6)", async () => {
+  const { root, ctx } = setup("Add a DonutChart component to the dashboard.");
+  // An fe/ + be/ project whose UI code lives in fe/components/.
+  fs.mkdirSync(path.join(root, "fe", "components"), { recursive: true });
+  fs.mkdirSync(path.join(root, "be", "src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "fe", "components", "LineChart.tsx"),
+    "export function LineChart() {\n  return null;\n}\n",
+  );
+  fs.writeFileSync(path.join(root, "be", "src", "app.ts"), "export const app = {};\n");
+  const content = "export function DonutChart() {\n  return <div />;\n}\n";
+  const r = await executeTool("write_file", { path: "DonutChart.tsx", content }, ctx);
+  expect(r.isError).toBe(true);
+  expect(r.content).toContain("fe/");
+  expect(fs.existsSync(path.join(root, "DonutChart.tsx"))).toBe(false);
+});

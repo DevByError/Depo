@@ -386,7 +386,11 @@ describe("agent tools", () => {
     );
     const r = await executeTool("run_command", { command: "python -m pytest -q tests" }, ctx);
     const res = events.find((e) => e.type === "test_result");
-    if (!r.content.includes("No module named pytest")) {
+    // Skip when python/pytest can't actually run here: pytest absent, or `python` is the Windows
+    // Store "App execution alias" stub (prints "Python was not found"), which produces no counts.
+    const noPython =
+      r.content.includes("No module named pytest") || r.content.includes("Python was not found");
+    if (!noPython) {
       expect(res?.status).toBe("failed");
       expect(res?.details?.passed).toBe(1);
       expect(res?.details?.failed).toBe(1);

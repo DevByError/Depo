@@ -53,6 +53,30 @@ export function wantsNextBun(text: string): boolean {
   return NEXT.test(text) && BUN_SERVER.test(text) && !NOT_BUN_MYSQL.test(text);
 }
 
+/** "Add/write/create a function/helper/test" — a creation verb, not a change to code that exists. */
+const TINY_VERB =
+  /^\s*(?:please\s+|can you\s+|could you\s+|i(?:'d like|\s+want)\s+(?:you\s+)?to\s+)?(?:add|write|create|implement|define|make)\b/i;
+/** The small, self-contained thing such a request is about. */
+const TINY_SUBJECT =
+  /\b(functions?|methods?|helpers?|utilit(?:y|ies)|routines?|classe?s?|constants?|variables?|types?|interfaces?|enums?|tests?|unit tests?|scripts?|regexe?s?|algorithms?)\b/i;
+
+/**
+ * A small, self-contained code request — "add a divide(a,b) function with a test" — that needs no
+ * web app, server or project scaffold around it. Depo used to scaffold its whole full-stack
+ * blueprint (100+ files) for such a request in a `full`-mode project, because `full` counts every
+ * request as new work; the owner then saw a huge change for one function, and a toolchain that
+ * failed to run. When the request is this small and names no app, server, UI or data concept, no
+ * blueprint is written and the agents build just what was asked. Conservative on purpose: a longer
+ * brief, or any mention of an app/API/UI/accounts/data, is never treated as tiny.
+ */
+export function isTinyCodeRequest(text: string): boolean {
+  const t = text.trim();
+  if (t.length > 160 || t.split(/\s+/).length > 28) return false;
+  if (SERVER.test(t) || WEB.test(t) || SMALL.test(t) || OTHER_SERVER.test(t) || OTHER_WEB.test(t))
+    return false;
+  return TINY_VERB.test(t) && TINY_SUBJECT.test(t);
+}
+
 /** The blueprint that fits this kind of work, or null when none does (before the folder check). */
 export function blueprintFor(mode: WorkMode, text: string): Blueprint | null {
   if (NOT_WEB.test(text)) return null;
@@ -90,6 +114,8 @@ export function blueprintFor(mode: WorkMode, text: string): Blueprint | null {
  */
 export function pickBlueprint(mode: WorkMode, text: string, root: string): Blueprint | null {
   if (!isNewWork(text, mode) || !isBlankProject(root)) return null;
+  // A single function, helper or test needs no app scaffold, whatever the mode.
+  if (isTinyCodeRequest(text)) return null;
   return blueprintFor(mode, text);
 }
 

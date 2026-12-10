@@ -20,6 +20,7 @@ import {
   BLUEPRINT_STEP,
   blueprintFor,
   blueprintHint,
+  isTinyCodeRequest,
   pickBlueprint,
   summaryWithBlueprint,
   withBlueprint,
@@ -406,7 +407,7 @@ describe("use_blueprint and list_blueprints", () => {
     const readme = fs.readFileSync(path.join(root, "README.md"), "utf8");
     expect(readme.startsWith("# Bakery")).toBe(true);
     expect(readme).toContain("Orders for our bakery.");
-    expect(readme).toContain("npm test");
+    expect(readme).toContain("bun run test");
     const ignore = fs.readFileSync(path.join(root, ".gitignore"), "utf8");
     expect(ignore).toContain("my-secret.txt");
     expect(ignore).toContain("node_modules");
@@ -464,6 +465,27 @@ describe("blueprints in plans", () => {
     fs.writeFileSync(path.join(root, "main.py"), "print('hi')\n");
     expect(pickBlueprint("full", "a booking system", root)).toBeNull();
     expect(blueprintHint("build a todo app with login", root)).toBe("");
+  });
+
+  test("a tiny code request scaffolds no blueprint, even in full mode", () => {
+    const root = temp("depo bp tiny");
+    // The exact request that scaffolded a 100+ file app for one function.
+    expect(isTinyCodeRequest("Add a divide(a,b) function with a test; throw on divide by zero.")).toBe(true);
+    expect(pickBlueprint("full", "Add a divide(a,b) function with a test", root)).toBeNull();
+    expect(pickBlueprint("single", "write a helper to format dates", root)).toBeNull();
+    expect(pickBlueprint("backend", "implement a slugify utility with unit tests", root)).toBeNull();
+    // Real app/server/UI briefs are never treated as tiny, so they still scaffold.
+    expect(isTinyCodeRequest("Build a task tracker web app with login")).toBe(false);
+    expect(isTinyCodeRequest("create a REST API for users and accounts")).toBe(false);
+    expect(isTinyCodeRequest("add a dashboard page that lists orders")).toBe(false);
+    expect(pickBlueprint("full", "a booking system for a clinic", root)?.id).toBe("fullstack");
+    expect(pickBlueprint("backend", "build an orders API", root)?.id).toBe("fastapi-service");
+    // A longer, detailed brief is a real project even if it starts with "add".
+    expect(
+      isTinyCodeRequest(
+        "Add a complete invoicing module: customers, line items, PDF export, an API to create and list invoices, and a page to view them.",
+      ),
+    ).toBe(false);
   });
 
   test("the single coder is told about the closest blueprint only in an empty project", () => {

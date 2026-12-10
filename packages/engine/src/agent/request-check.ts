@@ -124,6 +124,47 @@ export function hasPage(dirs: string[], route: string): boolean {
   return dirs.some((d) => matchDir(d, 0));
 }
 
+/**
+ * Does the app gate pages behind a sign-in? (so a page the user should see after logging in has to
+ * be linked or redirected to, not just exist). Looks for the usual auth markers in the code.
+ */
+export function hasAuth(code: string): boolean {
+  return (
+    /\b(RequireAuth|requireAuth|useSession|getServerSession|next-auth|signIn|withAuth|isAuthenticated|login_required|useAuth)\b/.test(
+      code,
+    ) ||
+    /\bDepends\(\s*require\b/.test(code) ||
+    /["'`]\/(login|signin|sign-in)(?![\w-])/.test(code)
+  );
+}
+
+/**
+ * Is there a link, redirect or navigation to `route` anywhere in the code *outside the route's own
+ * page folder*? A page that only its own files mention is built but unreachable: after login the
+ * user never gets there. Dynamic routes (`/skills/[id]`) match by their fixed prefix (`/skills`),
+ * so a `/skills/${id}` link from the list counts. The home page `/` is always reachable.
+ */
+export function pageReachable(root: string, route: string): boolean {
+  if (route === "/") return true;
+  const fixed = (route.split(/[[:{*]/)[0] ?? route).replace(/\/+$/, "");
+  if (!fixed || fixed === "/") return false;
+  const esc = fixed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(
+    `(?:href\\s*=\\s*[{(]?\\s*['"\`]|(?:router\\.)?(?:push|replace)\\s*\\(\\s*['"\`]|(?:permanentR|R|r)edirect\\s*\\(\\s*['"\`]|navigate\\s*\\(\\s*['"\`]|to\\s*=\\s*['"\`])${esc}(?![\\w-])`,
+  );
+  const own = appDirs(root).map((d) => path.join(d, ...route.split("/").filter(Boolean)));
+  for (const f of sourceFiles(root)) {
+    if (own.some((o) => f === o || f.startsWith(o + path.sep))) continue;
+    try {
+      const st = fs.statSync(f);
+      if (st.size <= 512 * 1024 && re.test(fs.readFileSync(f, "utf8"))) return true;
+    } catch {
+      // unreadable: skip
+    }
+  }
+  return false;
+}
+
 /** The copy's source code, joined (files over 512 KB left out). */
 export function sourceCode(root: string): string {
   let code = "";
@@ -332,11 +373,21 @@ export function requestStatus(request: string, root: string): { text: string; ok
       status.push({ text: `the route ${r.method} ${r.path}`, ok: routeIn(code, r.path) });
   }
   const dirs = appDirs(root);
-  if (dirs.length)
+  if (dirs.length) {
+    const auth = pages.length ? hasAuth(sourceCode(root)) : false;
     for (const p of pages) {
       const rel = path.relative(root, dirs[0] ?? root).replace(/\\/g, "/");
-      status.push({ text: `the page ${p} (${rel}${p === "/" ? "" : p}/page.tsx)`, ok: hasPage(dirs, p) });
+      const exists = hasPage(dirs, p);
+      status.push({ text: `the page ${p} (${rel}${p === "/" ? "" : p}/page.tsx)`, ok: exists });
+      // T7: a page can exist and still be unreachable — nothing links or redirects to it, so after
+      // signing in the user never gets there. Only check once it exists and the app has a sign-in.
+      if (exists && auth && !pageReachable(root, p))
+        status.push({
+          text: `a link or redirect to the page ${p} (it is built but nothing navigates to it, so no one reaches it after signing in: add a <Link href="${p}"> in the navigation, or redirect to ${p} after login)`,
+          ok: false,
+        });
     }
+  }
   return status;
 }
 

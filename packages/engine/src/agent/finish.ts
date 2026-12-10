@@ -53,6 +53,16 @@ export interface FinishDeps {
       signal?: AbortSignal;
     }): Promise<PageCheck>;
   };
+  /** The security scanners (built-in rules plus the installed tools); another part of Depo provides it. */
+  security?: {
+    scan(
+      root: string,
+      opts: { projectId?: string | null; signal?: AbortSignal },
+    ): Promise<{
+      findings: { severity: string; file: string; line: number; title: string; fix: string; rule: string }[];
+      score: { overall: number; grade: string; blocksRelease: boolean; reasons: string[] };
+    }>;
+  };
   projectName: string;
   /** How long to wait for the app to answer. */
   startTimeoutMs?: number;
@@ -145,6 +155,23 @@ function tail(text: string, lines: number): string {
     .join("\n");
 }
 
+/**
+ * The project's own compilers and linters (TypeScript, Biome/ESLint, Ruff, mypy, go vet, cargo
+ * check) run on the copy as part of the finish line. Type and lint errors are real defects a test
+ * runner never sees — a test runner does not typecheck — so they go into the fix loop like any
+ * other problem. Only errors block; warnings are left for the readiness report. Never throws.
+ */
+export async function diagnosticsProblem(ctx: ToolContext, signal: AbortSignal): Promise<string | null> {
+  if (!ctx.diagnostics || !ctx.projectId || !ctx.taskId || signal.aborted) return null;
+  try {
+    const d = await ctx.diagnostics.problemsForFinish(ctx);
+    if (!d || d.errors === 0) return null;
+    return `The code checks found ${d.errors === 1 ? "an error" : `${d.errors} errors`} you need to fix (fix the cause in the files named; do not weaken the types to hide them):\n${d.report}`;
+  } catch {
+    return null;
+  }
+}
+
 /** Demo sign-ins a seed script printed ("demo@example.com / demo12345"). */
 export function demoLogins(output: string): string[] {
   return [
@@ -178,7 +205,9 @@ export async function runFinishLine(
   let detection = await deps.previews.detect(projectId, taskId);
   let recipe: RunRecipe | undefined = detection.recipes[detection.suggested];
   if (!recipe) {
-    // Nothing to start (a library, a script): the project's own tests still decide if it works.
+    // Nothing to start (a library, a script): the code checks and the project's own tests decide.
+    const diag = await diagnosticsProblem(ctx, signal);
+    if (diag) problems.push(diag);
     for (const t of testCommands(ctx.root, [{ cwd: "" }])) {
       if (signal.aborted) break;
       const r = await run(t.command, t.cwd, 600);
@@ -206,7 +235,16 @@ export async function runFinishLine(
     if (!recipe) return { problems, running: [], notes, blocked };
   }
 
-  // 2. The test database, its tables and demo data.
+  // 2. Code checks: type and lint errors block here, before Depo spends time on the database,
+  // the app and the browser. They are real bugs the tests below never catch (a test runner does
+  // not typecheck), so they go to the model as problems and come back clean before Depo moves on.
+  const diag = await diagnosticsProblem(ctx, signal);
+  if (diag) {
+    problems.push(diag);
+    return { problems, running: [], notes, blocked };
+  }
+
+  // 3. The test database, its tables and demo data.
   if (deps.devdb && usesMysql(ctx.root)) {
     try {
       const info = await deps.devdb.ensure(projectId, {
@@ -245,7 +283,7 @@ export async function runFinishLine(
     if (problems.length) return { problems, running: [], notes, blocked };
   }
 
-  // 3. The tests of every part that has them, the way the owner would run them.
+  // 4. The tests of every part that has them, the way the owner would run them.
   for (const t of testCommands(ctx.root, parts(recipe))) {
     if (signal.aborted) return { problems, running: [], notes, blocked };
     const r = await run(t.command, t.cwd, 600);
@@ -255,7 +293,7 @@ export async function runFinishLine(
   }
   if (problems.length) return { problems, running: [], notes, blocked };
 
-  // 4. Start the app fresh (an agent's own preview may predate the installs and the .env).
+  // 5. Start the app fresh (an agent's own preview may predate the installs and the .env).
   for (const p of deps.previews.list(projectId))
     if (p.taskId === taskId && (p.state === "running" || p.state === "starting"))
       await deps.previews.stop(p.id, "Restarted by Depo to check the finished work");
@@ -296,7 +334,7 @@ export async function runFinishLine(
     .map((p) => ({ label: p.label, url: p.url, role: p.role }));
   if (problems.length) return { problems, running, notes, blocked };
 
-  // 5. Look at the home page like a person would: console errors and failed requests.
+  // 6. Look at the home page like a person would: console errors and failed requests.
   if (deps.qa && running.some((p) => p.role !== "backend")) {
     try {
       const c = await deps.qa.check({ projectId, taskId, by: ctx.agent, signal });
@@ -312,9 +350,64 @@ export async function runFinishLine(
       ];
       if (issues.length)
         problems.push(`Depo opened ${c.url} in a browser and found:\n- ${issues.join("\n- ")}`);
-      else notes.push(`Checked ${c.url} in a browser: it loads with no console errors.`);
+      // Accessibility: a serious or critical axe violation is a real defect (a screen-reader trap,
+      // an unlabelled control, a contrast failure), so it goes to the fix loop like any other
+      // problem, as its own item so it is tracked apart from console and request errors. Moderate
+      // and minor issues are left for the readiness report.
+      const a11y = desktop?.a11y;
+      const seriousA11y = (a11y?.ran ? a11y.violations : []).filter(
+        (v) => v.impact === "critical" || v.impact === "serious",
+      );
+      if (seriousA11y.length)
+        problems.push(
+          `Depo checked ${c.url} for accessibility and found ${seriousA11y.length} serious ${seriousA11y.length === 1 ? "issue" : "issues"} to fix (fix the markup so the controls are reachable and labelled — do not hide them with aria-hidden):\n` +
+            seriousA11y
+              .slice(0, 8)
+              .map(
+                (v) =>
+                  `- ${v.impact} [${v.id}] ${v.help}${v.targets[0] ? ` — e.g. ${v.targets[0]}` : ""} (${v.count} ${v.count === 1 ? "element" : "elements"})`,
+              )
+              .join("\n"),
+        );
+      if (!issues.length && !seriousA11y.length)
+        notes.push(
+          `Checked ${c.url} in a browser: it loads with no console errors or serious accessibility issues.`,
+        );
     } catch (err) {
       notes.push(`The page check could not run: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (problems.length) return { problems, running, notes, blocked };
+
+  // 7. Security: Depo's own rules plus every installed scanner (Semgrep, Gitleaks, OSV, Trivy,
+  // Bandit). High or critical findings, and a score low enough to block a release, are real risks,
+  // so they go to the model like any other problem; lesser findings and the score itself are left
+  // for the readiness report. This runs only once the app builds and works, so a broken build is
+  // fixed first and the scan is not repeated on every round.
+  if (deps.security && !signal.aborted) {
+    try {
+      const scan = await deps.security.scan(ctx.root, {
+        projectId,
+        ...(signal ? { signal } : {}),
+      });
+      const serious = scan.findings.filter((f) => f.severity === "high" || f.severity === "critical");
+      if (serious.length || scan.score.blocksRelease) {
+        const top = serious
+          .slice(0, 20)
+          .map((f) => `- ${f.severity} ${f.file}:${f.line} [${f.rule}] ${f.title} Fix: ${f.fix}`);
+        const head = serious.length
+          ? `The security scan found ${serious.length} high or critical ${serious.length === 1 ? "finding" : "findings"} you need to fix`
+          : `The security scan scored ${scan.score.overall}/100, which blocks the release (${scan.score.reasons.join(" ")})`;
+        problems.push(
+          `${head}:\n${top.join("\n")}${serious.length > top.length ? `\n…and ${serious.length - top.length} more.` : ""}`.trim(),
+        );
+      } else {
+        notes.push(
+          `Security scan: ${scan.score.overall}/100 (${scan.score.grade}), nothing high or critical.`,
+        );
+      }
+    } catch (err) {
+      notes.push(`The security scan could not run: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return { problems, running, notes, blocked };
@@ -442,19 +535,42 @@ export class FixRounds {
   }
 }
 
-/** The report added after the final answer (shown as its own card in the chat), or "" when there is nothing to say. */
+/**
+ * The report added after the final answer (shown as its own card in the chat), or "" when there is
+ * nothing to say. When anything is still broken it leads with an honest "Not ready" verdict and the
+ * problems first — the green parts (what runs, what passed) come after — so a run that did not work
+ * never reads as success (T22). A clean run leads with what is running.
+ */
 export function finishSummary(r: FinishResult, stopped: string | null = null): string {
-  const lines: string[] = [];
-  if (r.running.length) lines.push(`Running now: ${r.running.map((p) => `${p.label} ${p.url}`).join(" · ")}`);
-  lines.push(...r.notes);
-  if (r.problems.length) {
-    lines.push("Still not working:", ...r.problems.map((p) => `- ${p.split("\n")[0]}`));
-    if (stopped)
-      lines.push(`${stopped} Send "go on" to keep fixing, or add what you know about the problem.`);
-  }
-  for (const b of r.blocked) {
+  const running = r.running.length
+    ? `Running now: ${r.running.map((p) => `${p.label} ${p.url}`).join(" · ")}`
+    : null;
+  const blockedLines = r.blocked.flatMap((b) => {
     const [first, ...rest] = b.split("\n");
-    lines.push(`Depo could not check the app: ${first}`, ...rest.slice(0, 3).map((l) => `  ${l}`));
+    return [`Depo could not check the app: ${first}`, ...rest.slice(0, 3).map((l) => `  ${l}`)];
+  });
+  const lines: string[] = [];
+  if (r.problems.length || r.blocked.length) {
+    // Lead with the verdict, not the parts that happen to work.
+    const bits: string[] = [];
+    if (r.problems.length)
+      bits.push(
+        `${r.problems.length} ${r.problems.length === 1 ? "thing still needs" : "things still need"} fixing`,
+      );
+    if (r.blocked.length) bits.push(`${r.blocked.length} Depo could not check`);
+    lines.push(`Not ready: ${bits.join(", ")}.`);
+    if (r.problems.length) {
+      lines.push("Still not working:", ...r.problems.map((p) => `- ${p.split("\n")[0]}`));
+      if (stopped)
+        lines.push(`${stopped} Send "go on" to keep fixing, or add what you know about the problem.`);
+    }
+    lines.push(...blockedLines);
+    // Then the progress that was made, so the owner still sees it.
+    if (running) lines.push(running);
+    lines.push(...r.notes);
+  } else {
+    if (running) lines.push(running);
+    lines.push(...r.notes);
   }
   return lines.length ? [RUN_REPORT_HEADING, ...lines].join("\n") : "";
 }

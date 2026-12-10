@@ -438,6 +438,7 @@ export function createEngine(opts: EngineOptions): Engine {
             autoStart: (projectId, taskId) => autoPreview.onReview(projectId, taskId),
             devdb,
             qa,
+            security,
           }
         : undefined,
     eta,
