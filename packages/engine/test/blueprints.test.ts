@@ -407,7 +407,7 @@ describe("use_blueprint and list_blueprints", () => {
     const readme = fs.readFileSync(path.join(root, "README.md"), "utf8");
     expect(readme.startsWith("# Bakery")).toBe(true);
     expect(readme).toContain("Orders for our bakery.");
-    expect(readme).toContain("npm test");
+    expect(readme).toContain("bun run test");
     const ignore = fs.readFileSync(path.join(root, ".gitignore"), "utf8");
     expect(ignore).toContain("my-secret.txt");
     expect(ignore).toContain("node_modules");

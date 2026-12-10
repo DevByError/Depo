@@ -15,7 +15,7 @@ export const WEB_GUIDE = [
   "Layout: src/features/<name>/ holds api.ts (typed calls through the api client in src/lib/session.ts), its screens and their tests; shared UI in src/components/ui (Button, TextField, SelectField, Loading, EmptyState, ErrorState); routes in src/App.tsx; navigation in src/components/layout/AppLayout.tsx; colours only as tokens from src/styles.css (bg-panel, text-muted, bg-accent...).",
   "New screens (copy features/projects): 1 api.ts with the types and endpoints; 2 a list with search, filters and pages, a detail screen, one form for create and edit that shows server field errors (ApiError.fieldErrors()); 3 routes inside the RequireAuth layout (role='admin' for admin screens); 4 a Vitest test for the list that mocks ./api.",
   "Keep loading, empty and error states on every data screen, a label on every input, real buttons for actions.",
-  "Install: npm install. Check: npm run typecheck and npm test.",
+  "Install: bun install. Check: bun run typecheck and bun run test.",
   "Never remove the sign-in flow, RequireAuth or the tests.",
 ].join("\n");
 
@@ -34,8 +34,8 @@ export const REACT_WEB_APP: Blueprint = {
     "An admin-only Users screen to change roles",
     "Vitest tests for the client, the sign-in screen and the list",
   ],
-  runCommand: "npm run dev",
-  testCommand: "npm test",
+  runCommand: "bun run dev",
+  testCommand: "bun run test",
   ports: [5173],
   extendGuide: WEB_GUIDE,
   keywords: [

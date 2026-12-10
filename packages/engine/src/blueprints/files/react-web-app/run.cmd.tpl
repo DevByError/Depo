@@ -3,9 +3,11 @@ rem Start the web app on Windows. Run its checks and tests with: run.cmd test
 setlocal
 cd /d "%~dp0"
 
+rem Prefer Bun: it installs the bundler's platform binary reliably, where npm's optional-dependency
+rem bug can leave it out on Windows ("Cannot find native binding").
 set "PM="
-where npm >nul 2>nul && set "PM=npm"
-if not defined PM where bun >nul 2>nul && set "PM=bun"
+where bun >nul 2>nul && set "PM=bun"
+if not defined PM where npm >nul 2>nul && set "PM=npm"
 if not defined PM goto :nonode
 
 if not exist "node_modules" (
@@ -25,5 +27,5 @@ call %PM% run test
 exit /b %errorlevel%
 
 :nonode
-echo Node.js 20 or newer is needed: https://nodejs.org/
+echo Bun (https://bun.sh/) or Node.js 20+ (https://nodejs.org/) is needed.
 exit /b 1
