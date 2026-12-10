@@ -156,6 +156,40 @@ describe("code pasted into a reply", () => {
     }
   });
 
+  test("a rescued component named with a bare filename goes beside its siblings, not the root (T5/T12)", () => {
+    const t = tempDir("depo dump placement");
+    try {
+      fs.mkdirSync(path.join(t.dir, "fe", "components"), { recursive: true });
+      fs.writeFileSync(
+        path.join(t.dir, "fe", "components", "LineChart.tsx"),
+        "export function LineChart() {\n  return null;\n}\n",
+      );
+      const comp = (file: string) =>
+        [
+          "```tsx",
+          `// ${file}`,
+          `export function ${file.replace(/\..*/, "")}() {`,
+          "  return <div className='chart' />;",
+          "}",
+          "```",
+        ].join("\n");
+      const text = [
+        "Here are the chart components:",
+        "",
+        comp("LineChart.tsx"),
+        "",
+        comp("DonutChart.tsx"),
+      ].join("\n");
+      const { files, existing } = filesFromDump(text, t.dir);
+      // The new component lands in fe/components/, not at the project root.
+      expect(files.map((f) => f.path)).toEqual(["fe/components/DonutChart.tsx"]);
+      // The one that already exists is not copied to the root; the model is told to edit it there.
+      expect(existing).toEqual(["fe/components/LineChart.tsx"]);
+    } finally {
+      t.cleanup();
+    }
+  });
+
   test("the bare <tool_response> a 7b model puts before its sentences is dropped", () => {
     // Replies seen on the owner's PC (qwen2.5-coder:7b).
     expect(withoutStrayResultTag("<tool_response>\nNo changes to be made.")).toBe("No changes to be made.");

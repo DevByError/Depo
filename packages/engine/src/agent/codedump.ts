@@ -177,12 +177,71 @@ export function isWholeFile(body: string): boolean {
   return !PLACEHOLDER.some((re) => re.test(body));
 }
 
+const VENDOR_DIR = /^(node_modules|\.next|dist|build|out|\.venv|venv|coverage|__pycache__|\.turbo)$/;
+
+/** Files anywhere in the project (shallow, skipping vendor dirs) whose name matches `basename`. */
+function siblingsOf(root: string, basename: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string, rel: string, depth: number) => {
+    if (depth > 5 || out.length > 8) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (e.isDirectory()) {
+        if (!e.name.startsWith(".") && !VENDOR_DIR.test(e.name))
+          walk(path.join(dir, e.name), rel ? `${rel}/${e.name}` : e.name, depth + 1);
+      } else if (e.name === basename) {
+        out.push(rel ? `${rel}/${e.name}` : e.name);
+      }
+    }
+  };
+  walk(root, "", 0);
+  return out;
+}
+
+/** An existing directory that is the obvious home for a file of this kind, or null. */
+function homeDir(root: string, rel: string): string | null {
+  const exists = (cands: string[]) =>
+    cands.find((c) => {
+      try {
+        return fs.statSync(path.join(root, c)).isDirectory();
+      } catch {
+        return false;
+      }
+    }) ?? null;
+  const components = ["fe/components", "fe/src/components", "src/components", "app/components", "components"];
+  if (/\.(test|spec)\.[tj]sx?$/i.test(rel))
+    return exists([...components, "fe/__tests__", "src/__tests__", "__tests__", "tests", "test"]);
+  if (/\.[tj]sx$/i.test(rel)) return exists(components);
+  return null;
+}
+
+/**
+ * Where a code-rescue block labelled with a bare filename (no folder) should go. Pasted components
+ * came back as `LineChart.tsx` and landed at the project root while the real copies were in
+ * `fe/components/`. We resolve a bare name to an existing same-name file (so the rescue updates it
+ * in place instead of making a second copy — T5/T12), else to the obvious directory for that file
+ * type when one exists (T5), else leave it as named.
+ */
+export function resolveDumpPath(root: string, rel: string): string {
+  if (rel.includes("/")) return rel; // already placed by the model
+  const sibs = siblingsOf(root, rel);
+  if (sibs[0]) return sibs[0]; // an existing file of this name: reuse its place, never duplicate at root
+  const dir = homeDir(root, rel);
+  return dir ? `${dir}/${rel}` : rel;
+}
+
 /**
  * The complete files a code dump labels with a path (see blockLabel). Blocks that leave parts
  * out, shell commands and blocks still open are skipped. Only new files are saved: a block for a
  * file that exists is usually just the part the model meant to add or change (new tables without
  * the old ones, a route file for another framework), so saving it would lose the rest; those
- * paths come back in `existing`.
+ * paths come back in `existing`. A bare filename is resolved to its real place first, so a rescued
+ * component goes to fe/components/ (or updates the existing one) instead of landing at the root.
  */
 export function filesFromDump(
   text: string,
@@ -194,12 +253,13 @@ export function filesFromDump(
     if (!b.closed || !isCode(b) || lines(b.body) < 3) continue;
     const label = blockLabel(text, b);
     if (!label || !isWholeFile(label.body)) continue;
+    const dest = resolveDumpPath(root, label.path);
     const content = label.body.endsWith("\n") ? label.body : `${label.body}\n`;
-    if (fs.existsSync(path.join(root, label.path))) {
-      existing.add(label.path);
+    if (fs.existsSync(path.join(root, dest))) {
+      existing.add(dest);
       continue;
     }
-    found.set(label.path, content);
+    found.set(dest, content);
   }
   return { files: [...found].map(([p, content]) => ({ path: p, content })), existing: [...existing] };
 }
