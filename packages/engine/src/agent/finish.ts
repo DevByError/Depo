@@ -53,6 +53,16 @@ export interface FinishDeps {
       signal?: AbortSignal;
     }): Promise<PageCheck>;
   };
+  /** The security scanners (built-in rules plus the installed tools); another part of Depo provides it. */
+  security?: {
+    scan(
+      root: string,
+      opts: { projectId?: string | null; signal?: AbortSignal },
+    ): Promise<{
+      findings: { severity: string; file: string; line: number; title: string; fix: string; rule: string }[];
+      score: { overall: number; grade: string; blocksRelease: boolean; reasons: string[] };
+    }>;
+  };
   projectName: string;
   /** How long to wait for the app to answer. */
   startTimeoutMs?: number;
@@ -343,6 +353,39 @@ export async function runFinishLine(
       else notes.push(`Checked ${c.url} in a browser: it loads with no console errors.`);
     } catch (err) {
       notes.push(`The page check could not run: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (problems.length) return { problems, running, notes, blocked };
+
+  // 7. Security: Depo's own rules plus every installed scanner (Semgrep, Gitleaks, OSV, Trivy,
+  // Bandit). High or critical findings, and a score low enough to block a release, are real risks,
+  // so they go to the model like any other problem; lesser findings and the score itself are left
+  // for the readiness report. This runs only once the app builds and works, so a broken build is
+  // fixed first and the scan is not repeated on every round.
+  if (deps.security && !signal.aborted) {
+    try {
+      const scan = await deps.security.scan(ctx.root, {
+        projectId,
+        ...(signal ? { signal } : {}),
+      });
+      const serious = scan.findings.filter((f) => f.severity === "high" || f.severity === "critical");
+      if (serious.length || scan.score.blocksRelease) {
+        const top = serious
+          .slice(0, 20)
+          .map((f) => `- ${f.severity} ${f.file}:${f.line} [${f.rule}] ${f.title} Fix: ${f.fix}`);
+        const head = serious.length
+          ? `The security scan found ${serious.length} high or critical ${serious.length === 1 ? "finding" : "findings"} you need to fix`
+          : `The security scan scored ${scan.score.overall}/100, which blocks the release (${scan.score.reasons.join(" ")})`;
+        problems.push(
+          `${head}:\n${top.join("\n")}${serious.length > top.length ? `\n…and ${serious.length - top.length} more.` : ""}`.trim(),
+        );
+      } else {
+        notes.push(
+          `Security scan: ${scan.score.overall}/100 (${scan.score.grade}), nothing high or critical.`,
+        );
+      }
+    } catch (err) {
+      notes.push(`The security scan could not run: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return { problems, running, notes, blocked };

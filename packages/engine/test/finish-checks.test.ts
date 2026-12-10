@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { PreviewDetection, RunRecipe } from "@depo/shared";
+import type { PreviewDetection, PreviewInfo, RunRecipe } from "@depo/shared";
 import { diagnosticsProblem, type FinishDeps, runFinishLine } from "../src/agent/finish";
 import type { DiagnosticsHooks } from "../src/tools/diagnostics-tools";
 import type { ToolContext } from "../src/tools/index";
@@ -125,6 +125,86 @@ describe("the finish line runs the code checks inside the fix loop", () => {
     try {
       const r = await runFinishLine(ctxWith(t.dir, undefined), deps([]), signal);
       expect(r.problems.length).toBe(0);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  test("a high security finding becomes a problem once the app builds and runs", async () => {
+    const t = tempDir("depo finish security");
+    try {
+      // A backend-only preview that starts cleanly, so the finish line reaches the security step
+      // (no diagnostics errors, no mysql, no test script, page check skipped for a backend).
+      const preview = {
+        id: "pv1",
+        projectId: "p1",
+        taskId: "t1",
+        role: "backend",
+        label: "API",
+        state: "running",
+        url: "http://localhost:4000",
+      } as unknown as PreviewInfo;
+      const scans: { high: number } = { high: 2 };
+      const d = {
+        previews: {
+          detect: async () => ({
+            target: "workspace",
+            root: "",
+            recipes: [recipe({ role: "backend" })],
+            suggested: 0,
+            override: "",
+            hints: [],
+          }),
+          list: () => [],
+          stop: async () => true,
+          settled: async () => preview,
+          logs: () => ({ lines: [] }),
+        },
+        autoStart: async () => ({ started: true as const, previews: [preview] }),
+        startTimeoutMs: 50,
+        projectName: "Demo",
+        security: {
+          scan: async () => ({
+            findings:
+              scans.high > 0
+                ? [
+                    {
+                      severity: "high",
+                      file: "api/app/main.py",
+                      line: 12,
+                      rule: "B608",
+                      title: "Possible SQL injection",
+                      fix: "Use a parameterised query.",
+                    },
+                    {
+                      severity: "critical",
+                      file: "api/app/auth.py",
+                      line: 3,
+                      rule: "secret",
+                      title: "Hard-coded secret",
+                      fix: "Move it to an environment variable.",
+                    },
+                  ]
+                : [],
+            score:
+              scans.high > 0
+                ? { overall: 55, grade: "F", blocksRelease: true, reasons: ["2 high severity finding(s)."] }
+                : { overall: 100, grade: "A", blocksRelease: false, reasons: [] },
+          }),
+        },
+      } as unknown as FinishDeps;
+
+      const r = await runFinishLine(ctxWith(t.dir, diagHook(null)), d, signal);
+      expect(r.problems.length).toBe(1);
+      expect(r.problems[0]).toContain("high or critical");
+      expect(r.problems[0]).toContain("SQL injection");
+      expect(r.running.map((p) => p.role)).toEqual(["backend"]);
+
+      // With the findings gone, the security step adds a note, not a problem.
+      scans.high = 0;
+      const clean = await runFinishLine(ctxWith(t.dir, diagHook(null)), d, signal);
+      expect(clean.problems.length).toBe(0);
+      expect(clean.notes.some((n) => n.includes("Security scan"))).toBe(true);
     } finally {
       t.cleanup();
     }
