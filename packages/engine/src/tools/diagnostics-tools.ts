@@ -12,6 +12,13 @@ import { ToolError } from "./paths";
 export interface DiagnosticsHooks {
   /** Run the checks in the agent's workspace; a compact list of about 1500 characters. */
   runForAgent(ctx: ToolContext): Promise<string>;
+  /**
+   * Run the checks for the finish line's fix loop: the error count and the worst-first report, or
+   * null when nothing could run or no errors were found. Only errors block the finish line;
+   * warnings are left for the readiness report. Runs the same compilers and linters as
+   * `runForAgent` and keeps the result for the readiness report.
+   */
+  problemsForFinish(ctx: ToolContext): Promise<{ errors: number; warnings: number; report: string } | null>;
 }
 
 const def = <S extends z.ZodType>(t: AgentTool<S>) => t as unknown as AgentTool<z.ZodType>;

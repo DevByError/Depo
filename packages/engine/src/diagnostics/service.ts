@@ -324,6 +324,32 @@ export class DiagnosticsService implements DiagnosticsHooks {
     });
     return formatForAgent(r, this.runtime(ctx.projectId, ctx.taskId));
   }
+
+  /**
+   * The finish line runs this inside its fix loop: it runs the project's own compilers and linters
+   * on the copy, and reports only when they found errors, so type and lint mistakes a test runner
+   * never sees (a test runner does not typecheck) are fixed before Depo calls the work done.
+   */
+  async problemsForFinish(
+    ctx: ToolContext,
+  ): Promise<{ errors: number; warnings: number; report: string } | null> {
+    if (!ctx.projectId || !ctx.taskId) return null;
+    const r = await this.run({
+      projectId: ctx.projectId,
+      taskId: ctx.taskId,
+      by: ctx.agent,
+      root: ctx.root,
+      rules: ctx.commandRules ?? null,
+      ...(ctx.env ? { env: ctx.env } : {}),
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
+    });
+    if (r.counts.error === 0) return null;
+    return {
+      errors: r.counts.error,
+      warnings: r.counts.warning,
+      report: formatForAgent(r, this.runtime(ctx.projectId, ctx.taskId)),
+    };
+  }
 }
 
 function lastLines(output: string, n = 6): string {

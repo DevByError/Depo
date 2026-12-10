@@ -145,6 +145,23 @@ function tail(text: string, lines: number): string {
     .join("\n");
 }
 
+/**
+ * The project's own compilers and linters (TypeScript, Biome/ESLint, Ruff, mypy, go vet, cargo
+ * check) run on the copy as part of the finish line. Type and lint errors are real defects a test
+ * runner never sees — a test runner does not typecheck — so they go into the fix loop like any
+ * other problem. Only errors block; warnings are left for the readiness report. Never throws.
+ */
+export async function diagnosticsProblem(ctx: ToolContext, signal: AbortSignal): Promise<string | null> {
+  if (!ctx.diagnostics || !ctx.projectId || !ctx.taskId || signal.aborted) return null;
+  try {
+    const d = await ctx.diagnostics.problemsForFinish(ctx);
+    if (!d || d.errors === 0) return null;
+    return `The code checks found ${d.errors === 1 ? "an error" : `${d.errors} errors`} you need to fix (fix the cause in the files named; do not weaken the types to hide them):\n${d.report}`;
+  } catch {
+    return null;
+  }
+}
+
 /** Demo sign-ins a seed script printed ("demo@example.com / demo12345"). */
 export function demoLogins(output: string): string[] {
   return [
@@ -178,7 +195,9 @@ export async function runFinishLine(
   let detection = await deps.previews.detect(projectId, taskId);
   let recipe: RunRecipe | undefined = detection.recipes[detection.suggested];
   if (!recipe) {
-    // Nothing to start (a library, a script): the project's own tests still decide if it works.
+    // Nothing to start (a library, a script): the code checks and the project's own tests decide.
+    const diag = await diagnosticsProblem(ctx, signal);
+    if (diag) problems.push(diag);
     for (const t of testCommands(ctx.root, [{ cwd: "" }])) {
       if (signal.aborted) break;
       const r = await run(t.command, t.cwd, 600);
@@ -206,7 +225,16 @@ export async function runFinishLine(
     if (!recipe) return { problems, running: [], notes, blocked };
   }
 
-  // 2. The test database, its tables and demo data.
+  // 2. Code checks: type and lint errors block here, before Depo spends time on the database,
+  // the app and the browser. They are real bugs the tests below never catch (a test runner does
+  // not typecheck), so they go to the model as problems and come back clean before Depo moves on.
+  const diag = await diagnosticsProblem(ctx, signal);
+  if (diag) {
+    problems.push(diag);
+    return { problems, running: [], notes, blocked };
+  }
+
+  // 3. The test database, its tables and demo data.
   if (deps.devdb && usesMysql(ctx.root)) {
     try {
       const info = await deps.devdb.ensure(projectId, {
@@ -245,7 +273,7 @@ export async function runFinishLine(
     if (problems.length) return { problems, running: [], notes, blocked };
   }
 
-  // 3. The tests of every part that has them, the way the owner would run them.
+  // 4. The tests of every part that has them, the way the owner would run them.
   for (const t of testCommands(ctx.root, parts(recipe))) {
     if (signal.aborted) return { problems, running: [], notes, blocked };
     const r = await run(t.command, t.cwd, 600);
@@ -255,7 +283,7 @@ export async function runFinishLine(
   }
   if (problems.length) return { problems, running: [], notes, blocked };
 
-  // 4. Start the app fresh (an agent's own preview may predate the installs and the .env).
+  // 5. Start the app fresh (an agent's own preview may predate the installs and the .env).
   for (const p of deps.previews.list(projectId))
     if (p.taskId === taskId && (p.state === "running" || p.state === "starting"))
       await deps.previews.stop(p.id, "Restarted by Depo to check the finished work");
@@ -296,7 +324,7 @@ export async function runFinishLine(
     .map((p) => ({ label: p.label, url: p.url, role: p.role }));
   if (problems.length) return { problems, running, notes, blocked };
 
-  // 5. Look at the home page like a person would: console errors and failed requests.
+  // 6. Look at the home page like a person would: console errors and failed requests.
   if (deps.qa && running.some((p) => p.role !== "backend")) {
     try {
       const c = await deps.qa.check({ projectId, taskId, by: ctx.agent, signal });
