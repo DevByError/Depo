@@ -320,6 +320,34 @@ describe("parts of the request that are not built yet", () => {
     expect(missingParts("Make the buttons blue.", root)).toEqual([]);
   });
 
+  test("a built page nothing links to is reported as unreachable, and passes once linked (T7)", () => {
+    const { root } = project();
+    // A frontend sign-in gate, so pages are meant to be reached after logging in.
+    fs.writeFileSync(
+      path.join(root, "fe", "app", "layout.tsx"),
+      "import { RequireAuth } from './auth';\nexport default function L() { return <RequireAuth/>; }\n",
+    );
+    // The dashboard page exists but only its own files mention it.
+    fs.mkdirSync(path.join(root, "fe", "app", "dashboard"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "fe", "app", "dashboard", "page.tsx"),
+      "export default function Dashboard() { return <a href='/dashboard'>here</a>; }\n",
+    );
+    const request = "Build the app.\n- /dashboard : the dashboard after login";
+    let status = requestStatus(request, root);
+    expect(status.find((s) => s.text.includes("the page /dashboard"))?.ok).toBe(true);
+    const unreachable = status.find((s) => s.text.includes("a link or redirect to the page /dashboard"));
+    expect(unreachable?.ok).toBe(false);
+
+    // Add a nav link from outside the dashboard's own folder: now it is reachable.
+    fs.writeFileSync(
+      path.join(root, "fe", "app", "nav.tsx"),
+      'export const Nav = () => <a href="/dashboard">Dashboard</a>;\n',
+    );
+    status = requestStatus(request, root);
+    expect(status.some((s) => s.text.includes("a link or redirect to the page /dashboard"))).toBe(false);
+  });
+
   test("the readiness report fails while requested parts are missing", () => {
     const { root } = project();
     const parts = requestStatus(PART1, root);
