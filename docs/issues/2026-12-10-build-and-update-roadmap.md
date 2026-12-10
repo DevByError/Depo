@@ -225,6 +225,25 @@ red readiness.
 the step checklist.
 **Acceptance/tests:** a red run's summary leads with the failures.
 
+### T23. Installer must not install into the user-data folder
+**Problem:** the NSIS/MSI bundle installs the app binaries into `%LOCALAPPDATA%\Depo`, which is the
+same folder the engine uses for user data (`db\depo.db`, `projects\`, `skills\`, `knowledge\`,
+`references\`, `logs\`). Confirmed on 2026-12-10: a currentUser NSIS install placed
+`depo-desktop.exe`/`depo-engine.exe` directly beside `db\` and `projects\`. An uninstall could then
+delete the whole folder and take the user's projects and database with it.
+**Files/functions:** `apps/desktop/src-tauri/tauri.conf.json` (`bundle.windows.nsis`, product name /
+install dir), and the engine data-root default (`packages/engine/src/engine.ts` `dataDirs`, the
+`%LOCALAPPDATA%\Depo` default; `apps/desktop/src-tauri/src/engine.rs` `DEPO_DATA_DIR`).
+**Change:** install the app to its own directory, e.g. `%LOCALAPPDATA%\Programs\Depo`, separate from
+the data root; keep the data root at `%LOCALAPPDATA%\Depo` (so existing installs keep their data) and
+make sure the NSIS uninstaller never removes the data folder (exclude it, or move data to a path the
+uninstaller does not own). Verify an install-then-uninstall cycle leaves `db\depo.db` and `projects\`
+intact.
+**Acceptance/tests:** after a silent install + uninstall, the data folder and `depo.db` still exist;
+the app and data live in different directories.
+**Workaround until fixed:** back up `db` and `projects` before uninstalling (done 2026-12-10 →
+`E:\Depo-backup\2026-12-10\`).
+
 ---
 
 ## Folded-in from 2026-12-10-image-followup-stall.md
