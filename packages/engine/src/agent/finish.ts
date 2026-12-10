@@ -350,7 +350,29 @@ export async function runFinishLine(
       ];
       if (issues.length)
         problems.push(`Depo opened ${c.url} in a browser and found:\n- ${issues.join("\n- ")}`);
-      else notes.push(`Checked ${c.url} in a browser: it loads with no console errors.`);
+      // Accessibility: a serious or critical axe violation is a real defect (a screen-reader trap,
+      // an unlabelled control, a contrast failure), so it goes to the fix loop like any other
+      // problem, as its own item so it is tracked apart from console and request errors. Moderate
+      // and minor issues are left for the readiness report.
+      const a11y = desktop?.a11y;
+      const seriousA11y = (a11y?.ran ? a11y.violations : []).filter(
+        (v) => v.impact === "critical" || v.impact === "serious",
+      );
+      if (seriousA11y.length)
+        problems.push(
+          `Depo checked ${c.url} for accessibility and found ${seriousA11y.length} serious ${seriousA11y.length === 1 ? "issue" : "issues"} to fix (fix the markup so the controls are reachable and labelled — do not hide them with aria-hidden):\n` +
+            seriousA11y
+              .slice(0, 8)
+              .map(
+                (v) =>
+                  `- ${v.impact} [${v.id}] ${v.help}${v.targets[0] ? ` — e.g. ${v.targets[0]}` : ""} (${v.count} ${v.count === 1 ? "element" : "elements"})`,
+              )
+              .join("\n"),
+        );
+      if (!issues.length && !seriousA11y.length)
+        notes.push(
+          `Checked ${c.url} in a browser: it loads with no console errors or serious accessibility issues.`,
+        );
     } catch (err) {
       notes.push(`The page check could not run: ${err instanceof Error ? err.message : String(err)}`);
     }

@@ -210,6 +210,102 @@ describe("the finish line runs the code checks inside the fix loop", () => {
     }
   });
 
+  test("a serious accessibility issue on the page becomes a problem (T13)", async () => {
+    const t = tempDir("depo finish a11y");
+    try {
+      const preview = {
+        id: "pv1",
+        projectId: "p1",
+        taskId: "t1",
+        role: "app",
+        label: "App",
+        state: "running",
+        url: "http://localhost:3000",
+      } as unknown as PreviewInfo;
+      const bad: { serious: boolean } = { serious: true };
+      const pageCheck = () => ({
+        url: "http://localhost:3000/",
+        views: [
+          {
+            loaded: true,
+            status: 200,
+            consoleErrors: [],
+            failedRequests: [],
+            a11y: {
+              ran: true,
+              counts: { critical: 0, serious: bad.serious ? 1 : 0, moderate: 2, minor: 1 },
+              violations: bad.serious
+                ? [
+                    {
+                      id: "aria-hidden-focus",
+                      impact: "serious",
+                      help: "ARIA hidden element must not be focusable or contain focusable elements",
+                      helpUrl: "https://dequeuniversity.com/rules/axe/aria-hidden-focus",
+                      count: 1,
+                      targets: ["button.menu-toggle"],
+                    },
+                    // A moderate one must not count as a problem.
+                    {
+                      id: "landmark-one-main",
+                      impact: "moderate",
+                      help: "Document should have one main landmark",
+                      helpUrl: "",
+                      count: 1,
+                      targets: ["body"],
+                    },
+                  ]
+                : [
+                    {
+                      id: "landmark-one-main",
+                      impact: "moderate",
+                      help: "Document should have one main landmark",
+                      helpUrl: "",
+                      count: 1,
+                      targets: ["body"],
+                    },
+                  ],
+            },
+          },
+        ],
+      });
+      const d = {
+        previews: {
+          detect: async () => ({
+            target: "workspace",
+            root: "",
+            recipes: [recipe({ role: "app" })],
+            suggested: 0,
+            override: "",
+            hints: [],
+          }),
+          list: () => [],
+          stop: async () => true,
+          settled: async () => preview,
+          logs: () => ({ lines: [] }),
+        },
+        autoStart: async () => ({ started: true as const, previews: [preview] }),
+        startTimeoutMs: 50,
+        projectName: "Demo",
+        qa: { check: async () => pageCheck() },
+      } as unknown as FinishDeps;
+
+      const r = await runFinishLine(ctxWith(t.dir, diagHook(null)), d, signal);
+      expect(r.problems.length).toBe(1);
+      expect(r.problems[0]).toContain("accessibility");
+      expect(r.problems[0]).toContain("aria-hidden-focus");
+      // The moderate issue is not named as something to fix.
+      expect(r.problems[0]).not.toContain("landmark-one-main");
+
+      // With the serious issue gone, the page check adds a note, not a problem.
+      bad.serious = false;
+      const clean = await runFinishLine(ctxWith(t.dir, diagHook(null)), d, signal);
+      expect(clean.problems.length).toBe(0);
+      expect(clean.notes.some((n) => n.includes("serious accessibility"))).toBe(true);
+    } finally {
+      t.cleanup();
+    }
+  });
+
   test("diagnosticsProblem never throws and reports only on errors", async () => {
     const t = tempDir("depo finish diag helper");
     try {

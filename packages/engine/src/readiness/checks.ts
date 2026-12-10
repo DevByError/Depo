@@ -808,17 +808,62 @@ export function riskyFiles(files: FileLike[]): { path: string; why: string }[] {
   return out;
 }
 
+/**
+ * A lockfile change is normal when its manifest changed too (a dependency was added or bumped), and
+ * worth a hard look when it changed on its own (an accidental or unexplained dependency change). For
+ * each changed lockfile, say which it is and name the manifest that explains it. (We cannot name the
+ * exact package here without the file contents, but pointing at the manifest surfaces the cause.)
+ */
+const LOCKFILE_MANIFEST: [RegExp, string[]][] = [
+  [
+    /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?)$/i,
+    ["package.json"],
+  ],
+  [/(^|\/)(poetry\.lock|uv\.lock|Pipfile\.lock)$/i, ["pyproject.toml", "requirements.txt", "Pipfile"]],
+  [/(^|\/)Cargo\.lock$/i, ["Cargo.toml"]],
+  [/(^|\/)go\.sum$/i, ["go.mod"]],
+  [/(^|\/)composer\.lock$/i, ["composer.json"]],
+  [/(^|\/)Gemfile\.lock$/i, ["Gemfile"]],
+  [/(^|\/)pubspec\.lock$/i, ["pubspec.yaml"]],
+];
+
+export function lockfileNotes(files: FileLike[]): string[] {
+  const changed = new Set(files.filter((f) => f.kind !== "deleted").map((f) => f.path));
+  const dir = (p: string) => {
+    const i = p.replace(/\\/g, "/").lastIndexOf("/");
+    return i < 0 ? "" : p.replace(/\\/g, "/").slice(0, i + 1);
+  };
+  const notes: string[] = [];
+  for (const f of files) {
+    if (f.kind === "deleted") continue;
+    const rule = LOCKFILE_MANIFEST.find(([re]) => re.test(f.path));
+    if (!rule) continue;
+    const here = dir(f.path);
+    const manifest = rule[1]
+      .map((m) => `${here}${m}`)
+      .find((cand) => changed.has(cand) || [...changed].some((c) => c.replace(/\\/g, "/") === cand));
+    notes.push(
+      manifest
+        ? `${f.path} changed because ${manifest} did — a dependency was added or updated.`
+        : `${f.path} changed but its manifest did not: check the dependency change was intended.`,
+    );
+  }
+  return notes;
+}
+
 export function riskyCheck(files: FileLike[] | null): ReadinessCheck {
   if (files === null) return check("risky", "not_run", "There are no changes yet.");
   const risky = riskyFiles(files);
   if (risky.length === 0)
     return check("risky", "pass", "No migrations, auth, lockfiles, CI, environment files or deletions.");
   const kinds = [...new Set(risky.flatMap((r) => r.why.split(", ")))].map((k) => k.toLowerCase());
+  const locks = lockfileNotes(files);
   return check(
     "risky",
     "warn",
     `${plural(risky.length, "file")} ${risky.length === 1 ? "needs" : "need"} a careful look: ${kinds.slice(0, 4).join(", ")}.`,
     {
+      ...(locks.length ? { evidence: locks } : {}),
       items: risky.map((r) => ({ text: `${r.path} (${r.why})`, ok: null })),
       reason: `${plural(risky.length, "risky file")} (${kinds.slice(0, 3).join(", ")})`,
     },
