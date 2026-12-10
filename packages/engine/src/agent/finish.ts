@@ -535,19 +535,42 @@ export class FixRounds {
   }
 }
 
-/** The report added after the final answer (shown as its own card in the chat), or "" when there is nothing to say. */
+/**
+ * The report added after the final answer (shown as its own card in the chat), or "" when there is
+ * nothing to say. When anything is still broken it leads with an honest "Not ready" verdict and the
+ * problems first — the green parts (what runs, what passed) come after — so a run that did not work
+ * never reads as success (T22). A clean run leads with what is running.
+ */
 export function finishSummary(r: FinishResult, stopped: string | null = null): string {
-  const lines: string[] = [];
-  if (r.running.length) lines.push(`Running now: ${r.running.map((p) => `${p.label} ${p.url}`).join(" · ")}`);
-  lines.push(...r.notes);
-  if (r.problems.length) {
-    lines.push("Still not working:", ...r.problems.map((p) => `- ${p.split("\n")[0]}`));
-    if (stopped)
-      lines.push(`${stopped} Send "go on" to keep fixing, or add what you know about the problem.`);
-  }
-  for (const b of r.blocked) {
+  const running = r.running.length
+    ? `Running now: ${r.running.map((p) => `${p.label} ${p.url}`).join(" · ")}`
+    : null;
+  const blockedLines = r.blocked.flatMap((b) => {
     const [first, ...rest] = b.split("\n");
-    lines.push(`Depo could not check the app: ${first}`, ...rest.slice(0, 3).map((l) => `  ${l}`));
+    return [`Depo could not check the app: ${first}`, ...rest.slice(0, 3).map((l) => `  ${l}`)];
+  });
+  const lines: string[] = [];
+  if (r.problems.length || r.blocked.length) {
+    // Lead with the verdict, not the parts that happen to work.
+    const bits: string[] = [];
+    if (r.problems.length)
+      bits.push(
+        `${r.problems.length} ${r.problems.length === 1 ? "thing still needs" : "things still need"} fixing`,
+      );
+    if (r.blocked.length) bits.push(`${r.blocked.length} Depo could not check`);
+    lines.push(`Not ready: ${bits.join(", ")}.`);
+    if (r.problems.length) {
+      lines.push("Still not working:", ...r.problems.map((p) => `- ${p.split("\n")[0]}`));
+      if (stopped)
+        lines.push(`${stopped} Send "go on" to keep fixing, or add what you know about the problem.`);
+    }
+    lines.push(...blockedLines);
+    // Then the progress that was made, so the owner still sees it.
+    if (running) lines.push(running);
+    lines.push(...r.notes);
+  } else {
+    if (running) lines.push(running);
+    lines.push(...r.notes);
   }
   return lines.length ? [RUN_REPORT_HEADING, ...lines].join("\n") : "";
 }
