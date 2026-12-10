@@ -93,6 +93,7 @@ export function smallModelSteps(root: string): string[] {
     "   >>>>>>> REPLACE",
     "   ```",
     "   Add to the end of a file (a new table at the end of schema.sql): the same block with nothing between SEARCH and =======.",
+    "   A new function or a new test in a file that already exists goes at the end the same way: nothing between SEARCH and =======. Never copy a line like `});` or `}` into SEARCH to add code after it.",
     "   Put files where the request says, or next to the files that are already there. Never invent a folder.",
     "   For everything else call a tool (read_file, run_command, start_preview, ...), one call at a time, and wait for its result.",
   ];
@@ -144,6 +145,7 @@ export function codingSystemPrompt(opts: {
       : [
           "1. Understand first: code_map shows the modules and which files import which; then read the relevant files (only the line ranges you need) and search for related code.",
           "2. Make small, precise edits with edit_file. Copy the exact current text into `search` (without line numbers). Use write_file for new files; append_file adds to the end of a file.",
+          "   To add a new function or test to a file that already exists, use append_file; use edit_file only to change lines that are already there.",
         ]),
     "3. Follow the project's existing structure, style and libraries. Add a dependency only when there is no reasonable alternative.",
     ...(opts.steps

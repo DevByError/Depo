@@ -509,3 +509,68 @@ describe("tables Depo writes itself", () => {
     expect(modelCalls).toBeGreaterThan(0);
   });
 });
+
+describe("fix steps whose problem comes back", () => {
+  let written = 0;
+  const PROBLEM = "Bun app in be did not start:\nerror: Cannot find module './skill'";
+  const script = (req: ChatRequest, { step, root }: { step: string; root: string }): Reply => {
+    if (lastRole(req) === "tool") return "Done.";
+    if (step.startsWith("Fix:"))
+      return {
+        name: "write_file",
+        arguments: { path: "be/src/skill.ts", content: `export const skill = ${++written};\n` },
+      };
+    if (step === "Build GET /api/skill" && !read(root, "be/src/app.ts").includes("/api/skill"))
+      return {
+        name: "write_file",
+        arguments: {
+          path: "be/src/app.ts",
+          content:
+            'export const routes = {\n  "GET /api/health": () => 1,\n  "GET /api/skill": () => 2,\n};\n',
+        },
+      };
+    return "Done.";
+  };
+  const run = (s: ReturnType<typeof setup>, checkApp: () => Promise<FinishResult>) =>
+    runStepPlan({
+      plan: s.plan,
+      state: s.state,
+      root: s.root,
+      system: "You are Depo's coding agent.",
+      base: s.base,
+      save: (p) => s.saved.push(structuredClone(p)),
+      checkApp,
+      budget: 8000,
+      generateTables: true,
+    });
+  const fixes = (s: ReturnType<typeof setup>) =>
+    s.state.steps.filter((x) => x.kind === "fix").map((x) => [x.status, x.note]);
+
+  test("a fix step is blocked, not done, when the same problem comes back after it", async () => {
+    const s = setup(script);
+    const r = await run(s, async () => ({ problems: [PROBLEM], running: [], notes: [], blocked: [] }));
+    const f = fixes(s);
+    expect(f.length).toBeGreaterThan(1);
+    // Every fix step's problem came back, so none of them counts as done.
+    for (const [status, note] of f.slice(0, -1)) {
+      expect(status).toBe("blocked");
+      expect(note).toBe("The same problem came back after this fix");
+    }
+    expect(r.blocked.some((x) => x.kind === "fix")).toBe(true);
+  });
+
+  test("when a later fix gets it, the earlier fix steps count as done again", async () => {
+    const s = setup(script);
+    let checks = 0;
+    const r = await run(s, async () =>
+      ++checks <= 2
+        ? { problems: [PROBLEM], running: [], notes: [], blocked: [] }
+        : { problems: [], running: [], notes: [], blocked: [] },
+    );
+    expect(fixes(s)).toEqual([
+      ["done", "Fixed by a later fix step"],
+      ["done", null],
+    ]);
+    expect(r.blocked).toEqual([]);
+  });
+});

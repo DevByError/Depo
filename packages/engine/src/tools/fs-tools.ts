@@ -212,6 +212,13 @@ export function editFileTool(
     const count = countOccurrences(text, search);
     if (count === 1 || (count > 1 && e.replaceAll)) {
       text = e.replaceAll ? text.split(search).join(replace) : text.replace(search, () => replace);
+    } else if (count > 1 && addedAfterLast(text, search, replace) !== null) {
+      // Only new top-level code after a line found several times (`});`, `}`): small models loop
+      // on this. The new code goes after the last match, which is where it would be appended.
+      text = addedAfterLast(text, search, replace) ?? text;
+      notes.push(
+        `Edit ${i + 1}: the search text appears ${count} times, and your change only adds new code after it, so Depo added it after the last match. Next time add new code with append_file`,
+      );
     } else if (count > 1) {
       throw new ToolError(
         `Edit ${i + 1}: the search text appears ${count} times in ${clean}. Include more surrounding lines so it is unique, or set replaceAll. If you are only adding new code (a function, a test), use append_file to add it at the end of the file instead.`,
@@ -232,6 +239,30 @@ export function editFileTool(
   const out = eol === "\r\n" ? text.replace(/\n/g, "\r\n") : text;
   fs.writeFileSync(abs, out, "utf8");
   return { path: clean, applied: edits.length, added, removed, notes };
+}
+
+const TOP_LEVEL_CODE =
+  /^(?:export\s|async\s+function\b|function\b|const\s|let\s|class\s|interface\s|type\s|def\s|test\s*\(|it\s*\(|describe\s*\()/;
+
+/**
+ * An edit whose replacement is the search text plus new top-level code (a function or a test),
+ * where the search text is found several times: the text with the new code after the last match,
+ * or null when the edit is anything else. The last match must start a line and its last line must
+ * not be indented (a closing `}` or `});` at the top level), so the code lands between top-level
+ * items.
+ */
+export function addedAfterLast(text: string, search: string, replace: string): string | null {
+  if (!replace.startsWith(search)) return null;
+  const extra = replace.slice(search.length);
+  const firstCode = extra.split("\n").find((l) => l.trim() !== "");
+  if (!firstCode || !TOP_LEVEL_CODE.test(firstCode)) return null;
+  const lastLine = search.replace(/\n+$/, "").split("\n").at(-1) ?? "";
+  if (!lastLine.trim() || /^\s/.test(lastLine)) return null;
+  const at = text.lastIndexOf(search);
+  if (at < 0 || (at > 0 && text[at - 1] !== "\n")) return null;
+  const end = at + search.length;
+  if (end < text.length && !search.endsWith("\n") && text[end] !== "\n") return null;
+  return text.slice(0, at) + replace + text.slice(end);
 }
 
 function countOccurrences(hay: string, needle: string): number {

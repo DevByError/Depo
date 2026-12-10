@@ -15,6 +15,7 @@ import { DEVDB_TOOLS, type DevDbHooks } from "./devdb-tools";
 import { DIAGNOSTICS_TOOLS, type DiagnosticsHooks } from "./diagnostics-tools";
 import {
   appendFileTool,
+  DEFAULT_IGNORES,
   deleteFileTool,
   editFileTool,
   listDirTool,
@@ -314,6 +315,7 @@ export const TOOLS: AgentTool<z.ZodType>[] = [
       refuseWrongPlace(ctx.root, a.path, a.content);
       mustHaveRead(ctx, a.path, "replacing");
       const before = currentText(ctx.root, a.path);
+      if (before === null) refuseStrayFile(ctx, a.path);
       const r = writeFileTool(ctx.root, a.path, dedentCommon(a.content));
       keepsNamesShort(ctx.root, r.path, before);
       keepsDeclarations(ctx, r.path, before);
@@ -425,8 +427,12 @@ export const TOOLS: AgentTool<z.ZodType>[] = [
       // columns get the type of the column they reference (small models guess INT).
       const { content, notes } = sqlAppend(ctx.root, a.path, dedentCommon(a.content), ctx.step);
       const before = currentText(ctx.root, a.path);
+      if (before === null) refuseStrayFile(ctx, a.path);
       const r = appendFileTool(ctx.root, a.path, content);
       const compiled = keepsCompiling(ctx.root, r.path, before);
+      // After the compile check: appended code that imports this file and clashes with its names is
+      // refused there with the error; a self-import that compiles is only taken out.
+      const selfImports = dropSelfImports(ctx.root, r.path);
       ctx.readPaths?.add(r.path);
       ctx.onFileChanged?.(r.path);
       emit(ctx, {
@@ -435,6 +441,10 @@ export const TOOLS: AgentTool<z.ZodType>[] = [
         details: { path: r.path, created: r.created, added: r.added },
         status: "succeeded",
       });
+      if (selfImports.length)
+        notes.push(
+          `Depo took out ${selfImports.join(" ")}: a file does not import itself, its own names are already there.`,
+        );
       return `${r.created ? "Created" : "Added"} ${r.added} line${r.added === 1 ? "" : "s"} ${r.created ? "in" : "at the end of"} ${r.path} (now ${r.total} lines).${notes.map((n) => ` ${n}`).join("")}${compiled}${schemaWarnings(ctx.root, r.path)}`;
     },
   }),
@@ -1015,6 +1025,33 @@ export function completeImports(root: string, rel: string): void {
   if (out !== text) fs.writeFileSync(resolveInside(root, rel).abs, out, "utf8");
 }
 
+/**
+ * A file that imports itself (`import { add } from "./math"` inside math.ts): it compiles, but it
+ * is wrong, and the names are declared right there. The import line is taken out. Returns the
+ * removed lines (empty when there were none).
+ */
+export function dropSelfImports(root: string, rel: string): string[] {
+  if (!/\.[cm]?[jt]sx?$/i.test(rel)) return [];
+  const text = currentText(root, rel);
+  if (text === null) return [];
+  const self = rel.replace(/\\/g, "/").replace(/^\.\//, "");
+  const selfNoExt = self.replace(/\.[cm]?[jt]sx?$/i, "");
+  const dropped: string[] = [];
+  const out = text.replace(
+    /^[ \t]*import\b[^;\n]*?\bfrom\s*(["'])(\.{1,2}\/[^"']+)\1[ \t]*;?[ \t]*(?:\r?\n|$)/gm,
+    (line, _q: string, spec: string) => {
+      const target = path.posix.normalize(path.posix.join(path.posix.dirname(self), spec));
+      const same =
+        target === self || target === selfNoExt || target.replace(/\.[cm]?[jt]sx?$/i, "") === selfNoExt;
+      if (!same) return line;
+      dropped.push(line.trim());
+      return "";
+    },
+  );
+  if (dropped.length) fs.writeFileSync(resolveInside(root, rel).abs, out, "utf8");
+  return dropped;
+}
+
 /** Packages a file imports that the project does not have (not in package.json, not installed). */
 export function unknownPackages(root: string, rel: string, text: string): string[] {
   if (!/\.[cm]?[jt]sx?$/i.test(rel)) return [];
@@ -1090,6 +1127,7 @@ function keepsDeclarations(
     );
   }
   completeImports(ctx.root, rel);
+  dropSelfImports(ctx.root, rel);
   dropDuplicateFunctions(ctx.root, rel);
   wrapThrowingCalls(ctx.root, rel);
   // A test titled with a function's name that never calls it (the old test renamed).
@@ -1247,6 +1285,70 @@ export function refuseWrongPlace(root: string, rel: string, content: string): vo
     throw new ToolError(
       `Nothing was written: ${norm} has code left for later ("${STUB.exec(content)?.[0].trim()}"). Write the real code of each function now, or leave a function out until you write it.`,
     );
+}
+
+const strayWarned = new WeakMap<object, Set<string>>();
+const CODE_FAMILY: [RegExp, string][] = [
+  [/\.[cm]?[jt]sx?$/i, "js"],
+  [/\.py$/i, "py"],
+];
+const familyOf = (name: string) => CODE_FAMILY.find(([re]) => re.test(name))?.[1] ?? null;
+/** Root files that belong at the top of a project (tool configs, setup scripts). */
+const ROOT_FILES = /(?:^\.|config|setup|^conftest\.py$|^manage\.py$|^next-env\.d\.ts$|\.d\.ts$)/i;
+
+/**
+ * A new code file at the top of the project that the request does not name, while the project
+ * keeps that kind of code in folders (a small model writes `test.ts` at the root of a project
+ * whose code and tests are in src/). Refused once with where to put it; the same file written
+ * again goes through.
+ */
+export function refuseStrayFile(ctx: ToolContext, rel: string): void {
+  if (ctx.request === undefined) return;
+  const norm = rel.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (norm.includes("/") || ROOT_FILES.test(norm)) return;
+  const family = familyOf(norm);
+  if (!family) return;
+  if (ctx.request.toLowerCase().includes(norm.toLowerCase())) return;
+  const seen = strayWarned.get(ctx) ?? new Set<string>();
+  strayWarned.set(ctx, seen);
+  if (seen.has(norm)) return;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(ctx.root, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  if (entries.some((e) => e.isFile() && familyOf(e.name) === family && !ROOT_FILES.test(e.name))) return;
+  const homes: string[] = [];
+  const holds = (dir: string, depth: number): boolean => {
+    let list: fs.Dirent[];
+    try {
+      list = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    return list.some((e) =>
+      e.isFile()
+        ? familyOf(e.name) === family
+        : e.isDirectory() &&
+          depth > 0 &&
+          !DEFAULT_IGNORES.has(e.name) &&
+          holds(path.join(dir, e.name), depth - 1),
+    );
+  };
+  for (const e of entries)
+    if (
+      e.isDirectory() &&
+      !DEFAULT_IGNORES.has(e.name) &&
+      !e.name.startsWith(".") &&
+      holds(path.join(ctx.root, e.name), 2)
+    )
+      homes.push(`${e.name}/`);
+  if (!homes.length) return;
+  seen.add(norm);
+  throw new ToolError(
+    `Nothing was written: ${norm} would be a new file at the top of the project, but this project keeps its code in ${homes.slice(0, 4).join(", ")} and the request does not name ${norm}. Put it next to the files it belongs with (a test goes next to the code it tests, named after it, for example ${homes[0]}<name>.test${path.extname(norm)}). If it really belongs at the top, write the same file again.`,
+  );
 }
 
 /**

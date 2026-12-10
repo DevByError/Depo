@@ -56,6 +56,7 @@ import {
   type FinishResult,
   FixRounds,
   finishSummary,
+  problemKey,
   problemsPrompt,
   runFinishLine,
   withCodeFrames,
@@ -69,7 +70,7 @@ import { missingParts, NOTHING_CHANGED, stillToDo } from "./request-check";
 import { restoreSavePoint, type SavePoint, takeSavePoint } from "./savepoint";
 import { isSmallModel, pickStepUp, SMALL_MODEL_TOOLS } from "./small";
 import { SteerInbox, type StoredNote, steerPrompt } from "./steer";
-import { newStepPlan, runStepPlan } from "./step-runner";
+import { newStepPlan, REPEATED, runStepPlan } from "./step-runner";
 
 export const CODER_AGENT = "coder@1.0.0";
 const DEFAULT_MAX_STEPS = 40;
@@ -1208,6 +1209,8 @@ ${d.detail}`
         this.savePlan(taskId, state);
       };
       mark(build?.id, { status: "running", tries: 1, model });
+      /** The problem each fix step was for (its first line), to see when it comes back. */
+      const fixProblems = new Map<string, string>();
       // Depo runs the app; problems go back to the model for as long as fixing gets somewhere. The
       // plan card follows: each round of problems is a fix step.
       const checkApp = this.appChecker(
@@ -1217,9 +1220,23 @@ ${d.detail}`
         new FixRounds(),
         signal,
         (r, verdict) => {
+          // A fix step whose problem came back is not done: it is marked blocked, not done.
+          const again = new Set(r.problems.map(problemKey));
           for (const s of state.steps)
-            if (s.status === "running" && s.kind !== "check") Object.assign(s, { status: "done" });
+            if (s.status === "running" && s.kind !== "check")
+              Object.assign(
+                s,
+                s.kind === "fix" && again.has(fixProblems.get(s.id) ?? "")
+                  ? { status: "blocked", note: REPEATED }
+                  : { status: "done" },
+              );
+          // Every problem is gone now: a later fix step got it, so the earlier ones count as done.
+          if (!r.problems.length)
+            for (const s of state.steps)
+              if (s.kind === "fix" && s.note === REPEATED)
+                Object.assign(s, { status: "done", note: "Fixed by a later fix step" });
           if (verdict === "fix" || verdict === "again") {
+            fixProblems.set(`f${state.steps.length + 1}`, problemKey(r.problems[0] ?? ""));
             state.steps.splice(state.steps.length - 1, 0, {
               id: `f${state.steps.length + 1}`,
               title: `Fix: ${(r.problems[0] ?? "").split("\n")[0]?.slice(0, 90) ?? ""}`,

@@ -5,7 +5,7 @@ import type { PlanStep, StepPlan } from "@depo/shared";
 import { getLogger } from "../logger";
 import { appendFileTool } from "../tools/fs-tools";
 import type { FinishResult } from "./finish";
-import { FixRounds, finishSummary, withCodeFrames } from "./finish";
+import { FixRounds, finishSummary, problemKey, withCodeFrames } from "./finish";
 import { type LoopParams, type LoopResult, runAgentLoop } from "./loop";
 import type { PlannedStep, RequestPlan } from "./plan";
 import { changedSince, restoreFiles, restoreSavePoint, type SavePoint, takeSavePoint } from "./savepoint";
@@ -98,6 +98,9 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trim
  * model does better with fewer to choose from: a step that builds a table, route, page or test
  * does not need the preview, the database console, memory or file deletion unless its title says so.
  */
+/** The note on a fix step whose problem came back after it. */
+export const REPEATED = "The same problem came back after this fix";
+
 export function stepTools(all: string[], step: { kind: PlanStep["kind"]; title: string }): string[] {
   const text = step.title.toLowerCase();
   const drop = new Set<string>(["delete_file", "remember", "stop_preview"]);
@@ -471,12 +474,21 @@ export async function runStepPlan(o: StepRunOptions): Promise<StepRunResult> {
     if (!o.checkApp) update(check.id, { status: "skipped", note: "Running the app is off in Settings" });
     else {
       const rounds = new FixRounds();
+      /** The problem each fix step was for, to see when it comes back. */
+      const fixProblems = new Map<string, string>();
       for (;;) {
         if (signal.aborted) break;
         update(check.id, { status: "running", tries: view(check.id).tries + 1, note: null });
         const r = await o.checkApp();
         if (signal.aborted) break;
+        // A fix step whose problem came back after it was not a fix: it shows blocked, not done.
+        const again = new Set(r.problems.map(problemKey));
+        for (const [id, key] of fixProblems)
+          if (again.has(key) && view(id).status === "done") update(id, { status: "blocked", note: REPEATED });
         if (!r.problems.length) {
+          // Every problem is gone now: a later fix step got it, so the earlier ones count as done.
+          for (const id of fixProblems.keys())
+            if (view(id).note === REPEATED) update(id, { status: "done", note: "Fixed by a later fix step" });
           update(check.id, {
             status: r.blocked.length ? "blocked" : "done",
             note: r.blocked.length
@@ -510,6 +522,7 @@ export async function runStepPlan(o: StepRunOptions): Promise<StepRunResult> {
             section: "",
           };
           steps.set(id, fix);
+          fixProblems.set(id, problemKey(problem));
           // Fix steps go before the check, which runs again after them.
           state.steps.splice(state.steps.indexOf(view(check.id)), 0, {
             id,
